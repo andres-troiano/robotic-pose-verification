@@ -2,9 +2,9 @@
 
 Pixel centres sit at integer coordinates `(column, row)`. A pixel is covered
 when that centre lies inside the projected triangle. Depth is perspective-correct
-camera `Z` in millimetres. The nearest positive surface wins. Triangles with
-non-positive vertex depth are clipped by skipping samples with non-positive
-interpolated `Z`.
+camera `Z` in millimetres. The nearest positive surface wins. A triangle is
+skipped entirely when any vertex has non-positive depth or a non-finite
+projection. Covered samples with non-positive interpolated `Z` are also ignored.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ NEAR_Z_MM = 1e-6
 class RenderResult:
     depth_mm: np.ndarray
     silhouette: np.ndarray
+    skipped_nonpositive_triangles: int = 0
 
     @property
     def projected_pixels(self) -> int:
@@ -39,17 +40,24 @@ def render_depth(
     points_cam = transform_points(object_to_camera, mesh.vertices_mm)
     u, v, z = project_camera_points(points_cam, intrinsics)
     depth = np.full((intrinsics.height, intrinsics.width), np.inf, dtype=np.float64)
+    skipped = 0
     for face in mesh.faces:
-        _rasterize_triangle(
-            depth,
-            points_cam[face],
-            np.stack([u[face], v[face]], axis=1),
-            z[face],
-            intrinsics,
+        skipped += int(
+            _rasterize_triangle(
+                depth,
+                points_cam[face],
+                np.stack([u[face], v[face]], axis=1),
+                z[face],
+                intrinsics,
+            )
         )
     silhouette = np.isfinite(depth)
     rendered = np.where(silhouette, depth, 0.0)
-    return RenderResult(depth_mm=rendered, silhouette=silhouette)
+    return RenderResult(
+        depth_mm=rendered,
+        silhouette=silhouette,
+        skipped_nonpositive_triangles=skipped,
+    )
 
 
 def render_instances(
@@ -77,9 +85,10 @@ def _rasterize_triangle(
     uv: np.ndarray,
     z: np.ndarray,
     intrinsics: CameraIntrinsics,
-) -> None:
+) -> bool:
     if np.any(z <= NEAR_Z_MM) or np.any(~np.isfinite(uv)):
-        return
+        return True
+    skipped = False
     min_u = int(np.floor(np.min(uv[:, 0])))
     max_u = int(np.ceil(np.max(uv[:, 0])))
     min_v = int(np.floor(np.min(uv[:, 1])))
@@ -89,16 +98,16 @@ def _rasterize_triangle(
     max_u = min(max_u, intrinsics.width - 1)
     max_v = min(max_v, intrinsics.height - 1)
     if min_u > max_u or min_v > max_v:
-        return
+        return False
     xs = np.arange(min_u, max_u + 1, dtype=np.float64)
     ys = np.arange(min_v, max_v + 1, dtype=np.float64)
     grid_x, grid_y = np.meshgrid(xs, ys)
     w0, w1, w2, area = _barycentric(uv, grid_x, grid_y)
     if abs(area) < 1e-12:
-        return
+        return False
     inside = (w0 >= -1e-9) & (w1 >= -1e-9) & (w2 >= -1e-9)
     if not np.any(inside):
-        return
+        return False
     inv_z = 1.0 / z
     interp_inv_z = w0 * inv_z[0] + w1 * inv_z[1] + w2 * inv_z[2]
     interp_z = np.where(interp_inv_z > 0.0, 1.0 / interp_inv_z, np.inf)
@@ -109,6 +118,7 @@ def _rasterize_triangle(
     candidate = interp_z[update]
     write = candidate < current
     depth[rows[update][write], cols[update][write]] = candidate[write]
+    return skipped
 
 
 def _barycentric(

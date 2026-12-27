@@ -8,7 +8,11 @@ import numpy as np
 
 from pose_verification.geometry.camera import DepthMap, CameraIntrinsics
 from pose_verification.geometry.mesh import TriangleMesh
-from pose_verification.geometry.transforms import invert_rigid, object_to_camera
+from pose_verification.geometry.transforms import (
+    check_rigid_transform,
+    invert_rigid,
+    object_to_camera,
+)
 from pose_verification.rendering.depth import render_instances
 
 
@@ -33,8 +37,12 @@ def annotation_alignment(
 ) -> AlignmentStats:
     camera_poses = []
     for stored in stored_annotation_poses:
+        if not check_rigid_transform(stored).valid:
+            continue
         object_to_world = stored if stored_is_object_to_world else invert_rigid(stored)
         if invert_object:
+            if not check_rigid_transform(object_to_world).valid:
+                continue
             object_to_world = invert_rigid(object_to_world)
         camera_poses.append(object_to_camera(camera_pose_world, object_to_world))
     rendered = render_instances(mesh, camera_poses, intrinsics)

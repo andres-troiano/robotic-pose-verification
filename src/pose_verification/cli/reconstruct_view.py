@@ -7,11 +7,16 @@ import csv
 import json
 from pathlib import Path
 import sys
+import time
 
 import numpy as np
 
 from pose_verification.datasets.archives import sha256_file
-from pose_verification.datasets.robi_scene import load_scene_view
+from pose_verification.datasets.robi_inventory import CATEGORIES
+from pose_verification.datasets.robi_scene import (
+    load_scene_view,
+    pose_names_follow_numeric_order,
+)
 from pose_verification.decisions.selection import (
     TIE_BREAK_SEED,
     CandidateScore,
@@ -29,17 +34,16 @@ from pose_verification.evaluation.handoffs import (
 )
 from pose_verification.evaluation.labels import TOLERANCES, label_candidate
 from pose_verification.evaluation.overlay import write_candidate_overlay
-from pose_verification.evaluation.support import evidence_maps, score_rendered_support
+from pose_verification.evaluation.support import (
+    empty_support,
+    evidence_maps,
+    score_rendered_support,
+)
 from pose_verification.geometry.symmetry import axis_alignment_report, sixfold_local_y
 from pose_verification.geometry.transforms import object_to_camera
 from pose_verification.rendering.depth import render_depth
 
-TUBE_FITTING_DIAMETER_MM = 24.5
-VIEW_CATEGORY = "tube_fitting"
-VIEW_SCENE = 4
-VIEW_SENSOR = "Ensenso"
-VIEW_GENERATOR = "PPF"
-VIEW_ID = 10
+SUPPORT_THRESHOLD = 0.70
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -54,9 +58,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--predictions", required=True, type=Path)
     parser.add_argument("--view-list", required=True, type=Path)
     parser.add_argument("--output-dir", required=True, type=Path)
+    parser.add_argument("--category", default="tube_fitting")
+    parser.add_argument("--scene", default=4, type=int)
+    parser.add_argument("--sensor", default="Ensenso")
+    parser.add_argument("--generator", default="PPF")
+    parser.add_argument("--view", default=10, type=int)
+    parser.add_argument("--overlay-candidates", nargs=2, type=int, default=None)
     args = parser.parse_args(argv)
-
-    scene = load_scene_view(
+    if args.category not in CATEGORIES:
+        print(f"unsupported category: {args.category}", file=sys.stderr)
+        return 1
+    overlay = tuple(args.overlay_candidates) if args.overlay_candidates else None
+    if overlay is None and args.category == "tube_fitting" and args.scene == 4 and args.view == 10:
+        overlay = (2, 28)
+    reconstruct_observation(
         cad_path=args.cad,
         depth_path=args.depth,
         depth_meta_path=args.depth_meta,
@@ -64,65 +79,137 @@ def main(argv: list[str] | None = None) -> int:
         annotation_path=args.annotations,
         prediction_path=args.predictions,
         view_list_path=args.view_list,
-        category=VIEW_CATEGORY,
-        scene=VIEW_SCENE,
-        sensor=VIEW_SENSOR,
-        view=VIEW_ID,
+        output_dir=args.output_dir,
+        category=args.category,
+        scene=args.scene,
+        sensor=args.sensor,
+        generator=args.generator,
+        view=args.view,
+        overlay_candidates=overlay,
     )
-    if not scene.view_listed:
-        print("view 10 is not listed for this sensor", file=sys.stderr)
-        return 1
-    if not scene.camera_check.valid:
-        print(f"invalid camera transform: {scene.camera_check.reasons}", file=sys.stderr)
-        return 1
+    print(f"wrote {args.output_dir}")
+    return 0
 
-    stored_annotations = [pose.matrix for pose in scene.annotations_world]
-    stored_predictions = [pose.matrix for pose in scene.predictions_world]
+
+def reconstruct_observation(
+    *,
+    cad_path: Path,
+    depth_path: Path,
+    depth_meta_path: Path,
+    camera_path: Path,
+    annotation_path: Path,
+    prediction_path: Path,
+    view_list_path: Path,
+    output_dir: Path,
+    category: str,
+    scene: int,
+    sensor: str,
+    generator: str,
+    view: int,
+    overlay_candidates: tuple[int, int] | None = None,
+) -> dict[str, object]:
+    started = time.perf_counter()
+    spec = CATEGORIES[category]
+    scene_view = load_scene_view(
+        cad_path=cad_path,
+        depth_path=depth_path,
+        depth_meta_path=depth_meta_path,
+        camera_path=camera_path,
+        annotation_path=annotation_path,
+        prediction_path=prediction_path,
+        view_list_path=view_list_path,
+        category=category,
+        scene=scene,
+        sensor=sensor,
+        view=view,
+    )
+    if not scene_view.view_listed:
+        raise ValueError(f"view {view} is not listed for this sensor")
+    if not scene_view.camera_check.valid:
+        raise ValueError(f"invalid camera transform: {scene_view.camera_check.reasons}")
+
+    stored_annotations = [pose.matrix for pose in scene_view.annotations_world]
+    stored_predictions = [pose.matrix for pose in scene_view.predictions_world]
     stored_is_object_to_world, alignment = choose_object_to_world_convention(
-        scene.mesh,
-        scene.camera_pose_world,
+        scene_view.mesh,
+        scene_view.camera_pose_world,
         stored_annotations,
-        scene.depth,
-        scene.intrinsics,
+        scene_view.depth,
+        scene_view.intrinsics,
     )
-    prediction_is_object_to_world, prediction_alignment = choose_object_to_world_convention(
-        scene.mesh,
-        scene.camera_pose_world,
-        stored_predictions,
-        scene.depth,
-        scene.intrinsics,
-    )
+    if stored_predictions:
+        prediction_is_object_to_world, prediction_alignment = choose_object_to_world_convention(
+            scene_view.mesh,
+            scene_view.camera_pose_world,
+            stored_predictions,
+            scene_view.depth,
+            scene_view.intrinsics,
+        )
+    else:
+        prediction_is_object_to_world = stored_is_object_to_world
+        prediction_alignment = []
+
     annotations = [
         as_object_to_world(pose.matrix, stored_is_object_to_world)
-        for pose in scene.annotations_world
+        for pose in scene_view.annotations_world
+        if pose.check.valid
     ]
-    predictions = [
-        as_object_to_world(pose.matrix, prediction_is_object_to_world)
-        for pose in scene.predictions_world
-    ]
+    predictions = []
+    for pose in scene_view.predictions_world:
+        if pose.check.valid:
+            predictions.append(
+                as_object_to_world(pose.matrix, prediction_is_object_to_world)
+            )
+        else:
+            predictions.append(
+                as_object_to_world(pose.matrix, prediction_is_object_to_world)
+                if prediction_is_object_to_world
+                else pose.matrix
+            )
 
-    view_key = f"{VIEW_CATEGORY}|{VIEW_SCENE}|{VIEW_SENSOR}|{VIEW_GENERATOR}|{VIEW_ID}"
-    candidate_rows = []
-    scores = []
+    view_key = f"{category}|{scene}|{sensor}|{generator}|{view}"
+    candidate_rows: list[dict[str, object]] = []
+    scores: list[CandidateScore] = []
+    coverage_scores: list[CandidateScore] = []
     rendered_by_index = {}
     evidence_by_index = {}
-    for pose, prediction in zip(predictions, scene.predictions_world, strict=True):
-        camera_pose = object_to_camera(scene.camera_pose_world, pose)
-        rendered = render_depth(scene.mesh, camera_pose, scene.intrinsics)
-        support = score_rendered_support(scene.depth, rendered)
+    skipped_nonpositive = 0
+    for pose, prediction in zip(predictions, scene_view.predictions_world, strict=True):
         candidate_key = f"{view_key}|{prediction.index0}"
+        if prediction.check.valid:
+            camera_pose = object_to_camera(scene_view.camera_pose_world, pose)
+            rendered = render_depth(scene_view.mesh, camera_pose, scene_view.intrinsics)
+            skipped_nonpositive += rendered.skipped_nonpositive_triangles
+            support = score_rendered_support(scene_view.depth, rendered)
+        else:
+            rendered = None
+            support = empty_support()
+        eligible = support.eligible and prediction.check.valid
         scores.append(
             CandidateScore(
                 candidate_key=candidate_key,
                 view_key=view_key,
                 score=support.score,
-                eligible=support.eligible and prediction.check.valid,
+                eligible=eligible,
+            )
+        )
+        agreement_given_valid = support.agreement_given_valid
+        coverage_scores.append(
+            CandidateScore(
+                candidate_key=candidate_key,
+                view_key=view_key,
+                score=0.0 if agreement_given_valid is None else agreement_given_valid,
+                eligible=eligible and agreement_given_valid is not None,
             )
         )
         rendered_by_index[prediction.index0] = rendered
-        evidence_by_index[prediction.index0] = evidence_maps(scene.depth, rendered)
+        if rendered is not None:
+            evidence_by_index[prediction.index0] = evidence_maps(scene_view.depth, rendered)
         candidate_rows.append(
             {
+                "view_key": view_key,
+                "category": category,
+                "scene": scene,
                 "candidate_index0": prediction.index0,
                 "candidate_key": candidate_key,
                 "valid_transform": prediction.check.valid,
@@ -132,118 +219,188 @@ def main(argv: list[str] | None = None) -> int:
                 "nearer": support.nearer,
                 "farther": support.farther,
                 "missing": support.missing,
+                "valid_returns": support.valid_returns,
+                "coverage": support.coverage,
+                "agreement_given_valid": agreement_given_valid,
+                "farther_given_valid": support.farther_given_valid,
                 "support": support.score,
-                "eligible": support.eligible and prediction.check.valid,
+                "eligible": eligible,
+                "skipped_nonpositive_triangles": (
+                    0 if rendered is None else rendered.skipped_nonpositive_triangles
+                ),
             }
         )
 
     always = select_view_decisions(scores, [view_key], threshold=None, seed=TIE_BREAK_SEED)
-    cutoff = select_view_decisions(scores, [view_key], threshold=0.70, seed=TIE_BREAK_SEED)
+    cutoff = select_view_decisions(
+        scores, [view_key], threshold=SUPPORT_THRESHOLD, seed=TIE_BREAK_SEED
+    )
+    coverage_rank = select_view_decisions(
+        coverage_scores, [view_key], threshold=None, seed=TIE_BREAK_SEED
+    )
 
-    axis_report = axis_alignment_report(scene.mesh)
-    symmetries = sixfold_local_y()
+    symmetries = (
+        sixfold_local_y() if spec.symmetry == "sixfold_local_y" else identity_symmetry()
+    )
     identity = identity_symmetry()
-    reference_rows = []
-    references_10 = []
-    for pose, prediction in zip(predictions, scene.predictions_world, strict=True):
-        identity_match = match_candidate(scene.mesh, pose, annotations, identity)
-        symmetry_match = match_candidate(scene.mesh, pose, annotations, symmetries)
+    reference_rows: list[dict[str, object]] = []
+    references_by_tolerance: dict[str, list[CandidateReference]] = {
+        tolerance.name: [] for tolerance in TOLERANCES
+    }
+    identity_references_10: list[CandidateReference] = []
+    for pose, prediction in zip(predictions, scene_view.predictions_world, strict=True):
+        identity_match = match_candidate(scene_view.mesh, pose, annotations, identity)
+        symmetry_match = match_candidate(scene_view.mesh, pose, annotations, symmetries)
         labels = {
             tolerance.name: label_candidate(
                 symmetry_match.error_mm,
-                TUBE_FITTING_DIAMETER_MM,
+                spec.diameter_mm,
                 tolerance,
             )
             for tolerance in TOLERANCES
         }
-        references_10.append(
+        identity_label_10 = label_candidate(
+            identity_match.error_mm, spec.diameter_mm, TOLERANCES[2]
+        )
+        candidate_key = f"{view_key}|{prediction.index0}"
+        for tolerance in TOLERANCES:
+            references_by_tolerance[tolerance.name].append(
+                CandidateReference(
+                    candidate_key=candidate_key,
+                    view_key=view_key,
+                    valid=labels[tolerance.name],
+                    displacement_mm=symmetry_match.error_mm,
+                )
+            )
+        identity_references_10.append(
             CandidateReference(
-                candidate_key=f"{view_key}|{prediction.index0}",
+                candidate_key=candidate_key,
                 view_key=view_key,
-                valid=labels["10pct"],
-                displacement_mm=symmetry_match.error_mm,
+                valid=identity_label_10,
+                displacement_mm=identity_match.error_mm,
             )
         )
         reference_rows.append(
             {
+                "view_key": view_key,
+                "category": category,
+                "scene": scene,
                 "candidate_index0": prediction.index0,
+                "candidate_key": candidate_key,
                 "max_displacement_no_sym_mm": identity_match.error_mm,
                 "max_displacement_sym_mm": symmetry_match.error_mm,
                 "matched_gt_index0": symmetry_match.instance_index0,
                 "symmetry_index0": symmetry_match.symmetry_index0,
                 "symmetry_tied": symmetry_match.tied,
+                "identity_matched_gt_index0": identity_match.instance_index0,
+                "label_identity_10pct": identity_label_10,
                 **{f"label_{name}": labels[name] for name in labels},
             }
         )
 
-    always_outcomes = evaluate_view_outcomes(always, references_10, [view_key])
-    cutoff_outcomes = evaluate_view_outcomes(cutoff, references_10, [view_key])
-    always_summary = summarize_outcomes(always_outcomes)
-    cutoff_summary = summarize_outcomes(cutoff_outcomes)
+    outcomes = {
+        tolerance.name: {
+            "always_forward": evaluate_view_outcomes(
+                always, references_by_tolerance[tolerance.name], [view_key]
+            )[0],
+            "support_ge_0.70": evaluate_view_outcomes(
+                cutoff, references_by_tolerance[tolerance.name], [view_key]
+            )[0],
+            "agreement_given_valid": evaluate_view_outcomes(
+                coverage_rank, references_by_tolerance[tolerance.name], [view_key]
+            )[0],
+        }
+        for tolerance in TOLERANCES
+    }
+    identity_always = evaluate_view_outcomes(always, identity_references_10, [view_key])[0]
 
     rank = {
         key: index
         for index, key in enumerate(always[0].ranked_eligible_keys, start=1)
     }
+    coverage_ranks = {
+        key: index
+        for index, key in enumerate(coverage_rank[0].ranked_eligible_keys, start=1)
+    }
     for row in candidate_rows:
-        row["rank"] = rank.get(row["candidate_key"], "")
+        row["rank"] = rank.get(str(row["candidate_key"]), "")
+        row["rank_agreement_given_valid"] = coverage_ranks.get(str(row["candidate_key"]), "")
 
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    _write_csv(args.output_dir / "candidates.csv", candidate_rows)
-    _write_csv(args.output_dir / "references.csv", reference_rows)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    _write_csv(output_dir / "candidates.csv", candidate_rows)
+    _write_csv(output_dir / "references.csv", reference_rows)
     decisions = {
+        "view_key": view_key,
         "always_forward": _decision_payload(always[0]),
         "support_ge_0.70": _decision_payload(cutoff[0]),
-        "always_forward_outcome": always_outcomes[0].outcome,
-        "support_ge_0.70_outcome": cutoff_outcomes[0].outcome,
+        "agreement_given_valid": _decision_payload(coverage_rank[0]),
         "tie_break_seed": TIE_BREAK_SEED,
+        "outcomes": {
+            name: {policy: outcome.outcome for policy, outcome in policies.items()}
+            for name, policies in outcomes.items()
+        },
+        "first_valid_rank_10pct": outcomes["10pct"]["always_forward"].first_valid_rank,
+        "identity_always_forward_10pct": identity_always.outcome,
     }
-    (args.output_dir / "decisions.json").write_text(
+    (output_dir / "decisions.json").write_text(
         json.dumps(decisions, indent=2) + "\n",
         encoding="utf-8",
     )
 
-    index_a, index_b = 2, 28
-    write_candidate_overlay(
-        args.output_dir / "candidates_2_28.png",
-        scene.depth.depth_mm,
-        evidence_by_index[index_a],
-        evidence_by_index[index_b],
-        score_rendered_support(scene.depth, rendered_by_index[index_a]),
-        score_rendered_support(scene.depth, rendered_by_index[index_b]),
-        title_a="candidate 2",
-        title_b="candidate 28",
-        error_a_mm=next(
-            row["max_displacement_sym_mm"]
-            for row in reference_rows
-            if row["candidate_index0"] == index_a
-        ),
-        error_b_mm=next(
-            row["max_displacement_sym_mm"]
-            for row in reference_rows
-            if row["candidate_index0"] == index_b
-        ),
-    )
+    if (
+        overlay_candidates is not None
+        and overlay_candidates[0] in evidence_by_index
+        and overlay_candidates[1] in evidence_by_index
+    ):
+        index_a, index_b = overlay_candidates
+        write_candidate_overlay(
+            output_dir / f"candidates_{index_a}_{index_b}.png",
+            scene_view.depth.depth_mm,
+            evidence_by_index[index_a],
+            evidence_by_index[index_b],
+            score_rendered_support(scene_view.depth, rendered_by_index[index_a]),
+            score_rendered_support(scene_view.depth, rendered_by_index[index_b]),
+            title_a=f"candidate {index_a}",
+            title_b=f"candidate {index_b}",
+            error_a_mm=next(
+                float(row["max_displacement_sym_mm"])
+                for row in reference_rows
+                if row["candidate_index0"] == index_a
+            ),
+            error_b_mm=next(
+                float(row["max_displacement_sym_mm"])
+                for row in reference_rows
+                if row["candidate_index0"] == index_b
+            ),
+        )
 
+    elapsed = time.perf_counter() - started
     manifest = {
+        "view_key": view_key,
         "inputs": {
-            "cad": _file_record(args.cad),
-            "depth": _file_record(args.depth),
-            "depth_meta": _file_record(args.depth_meta),
-            "camera": _file_record(args.camera),
-            "annotations": _file_record(args.annotations),
-            "predictions": _file_record(args.predictions),
-            "view_list": _file_record(args.view_list),
+            "cad": _file_record(cad_path),
+            "depth": _file_record(depth_path),
+            "depth_meta": _file_record(depth_meta_path),
+            "camera": _file_record(camera_path),
+            "annotations": _file_record(annotation_path),
+            "predictions": _file_record(prediction_path),
+            "view_list": _file_record(view_list_path),
         },
-        "view_listed": scene.view_listed,
-        "camera_check": scene.camera_check.__dict__,
-        "n_annotations": len(scene.annotations_world),
-        "n_predictions": len(scene.predictions_world),
+        "view_listed": scene_view.view_listed,
+        "camera_check": scene_view.camera_check.__dict__,
+        "n_annotations": len(scene_view.annotations_world),
+        "n_predictions": len(scene_view.predictions_world),
+        "annotation_order_numeric": pose_names_follow_numeric_order(
+            scene_view.annotations_world
+        ),
+        "prediction_order_numeric": pose_names_follow_numeric_order(
+            scene_view.predictions_world
+        ),
         "invalid_annotations": [
-            pose.name for pose in scene.annotations_world if not pose.check.valid
+            pose.name for pose in scene_view.annotations_world if not pose.check.valid
         ],
         "invalid_predictions": [
-            pose.name for pose in scene.predictions_world if not pose.check.valid
+            pose.name for pose in scene_view.predictions_world if not pose.check.valid
         ],
         "stored_annotation_convention": (
             "object_to_world" if stored_is_object_to_world else "world_to_object"
@@ -253,26 +410,58 @@ def main(argv: list[str] | None = None) -> int:
         ),
         "alignment": [stats.__dict__ for stats in alignment],
         "prediction_alignment": [stats.__dict__ for stats in prediction_alignment],
-        "axis_report": axis_report,
-        "diameter_mm": TUBE_FITTING_DIAMETER_MM,
-        "mesh_vertices": scene.mesh.n_vertices,
-        "mesh_faces": scene.mesh.n_faces,
-        "intrinsics": scene.intrinsics.__dict__,
-        "always_forward": always_summary.__dict__,
-        "support_ge_0.70": cutoff_summary.__dict__,
+        "axis_report": axis_alignment_report(scene_view.mesh)
+        if spec.symmetry == "sixfold_local_y"
+        else None,
+        "diameter_mm": spec.diameter_mm,
+        "symmetry": spec.symmetry,
+        "mesh_vertices": scene_view.mesh.n_vertices,
+        "mesh_faces": scene_view.mesh.n_faces,
+        "intrinsics": scene_view.intrinsics.__dict__,
+        "skipped_nonpositive_triangles": skipped_nonpositive,
+        "always_forward": summarize_outcomes(
+            [outcomes["10pct"]["always_forward"]]
+        ).__dict__,
+        "support_ge_0.70": summarize_outcomes(
+            [outcomes["10pct"]["support_ge_0.70"]]
+        ).__dict__,
         "acceptable_10pct": int(sum(1 for row in reference_rows if row["label_10pct"])),
+        "runtime_s": elapsed,
+        "empty_predictions": len(scene_view.predictions_world) == 0,
     }
-    (args.output_dir / "manifest.json").write_text(
+    (output_dir / "manifest.json").write_text(
         json.dumps(manifest, indent=2, default=_json_default) + "\n",
         encoding="utf-8",
     )
-    print(f"wrote {args.output_dir}")
-    return 0
+    return {
+        "view_key": view_key,
+        "candidates": candidate_rows,
+        "references": reference_rows,
+        "decisions": decisions,
+        "manifest": manifest,
+        "outcomes": outcomes,
+        "identity_always": identity_always,
+        "runtime_s": elapsed,
+        "input_bytes": sum(
+            path.stat().st_size
+            for path in (
+                cad_path,
+                depth_path,
+                depth_meta_path,
+                camera_path,
+                annotation_path,
+                prediction_path,
+                view_list_path,
+            )
+        ),
+    }
 
 
 def _write_csv(path: Path, rows: list[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     if not rows:
-        raise ValueError(f"no rows for {path}")
+        path.write_text("", encoding="utf-8")
+        return
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0].keys()))
         writer.writeheader()
@@ -286,6 +475,8 @@ def _decision_payload(decision) -> dict:
         "forwarded": decision.forwarded,
         "ranked_eligible_keys": list(decision.ranked_eligible_keys),
         "tie_broken": decision.tie_broken,
+        "empty": decision.empty,
+        "all_ineligible": decision.all_ineligible,
     }
 
 

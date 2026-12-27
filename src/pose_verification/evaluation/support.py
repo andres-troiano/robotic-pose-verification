@@ -22,11 +22,37 @@ class SupportScore:
     score: float
     eligible: bool
 
+    @property
+    def valid_returns(self) -> int:
+        return self.agreement + self.nearer + self.farther
+
+    @property
+    def coverage(self) -> float | None:
+        if self.silhouette_pixels == 0:
+            return None
+        return self.valid_returns / self.silhouette_pixels
+
+    @property
+    def agreement_given_valid(self) -> float | None:
+        if self.valid_returns == 0:
+            return None
+        return self.agreement / self.valid_returns
+
+    @property
+    def farther_given_valid(self) -> float | None:
+        if self.valid_returns == 0:
+            return None
+        return self.farther / self.valid_returns
+
     def partitions(self) -> bool:
         return (
             self.agreement + self.nearer + self.farther + self.missing
             == self.silhouette_pixels
         )
+
+
+def empty_support() -> SupportScore:
+    return SupportScore(0, 0, 0, 0, 0, 0.0, False)
 
 
 def score_rendered_support(

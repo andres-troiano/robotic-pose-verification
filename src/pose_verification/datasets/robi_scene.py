@@ -39,8 +39,10 @@ class SceneView:
 
 def load_pose_table(path: Path) -> list[LoadedPose]:
     payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError(f"pose table must be a JSON object: {path}")
     poses: list[LoadedPose] = []
-    for index, name in enumerate(sorted(payload, key=_object_sort_key)):
+    for index, name in enumerate(payload):
         matrix = as_matrix(payload[name])
         poses.append(
             LoadedPose(
@@ -101,6 +103,11 @@ def load_scene_view(
         predictions_world=load_pose_table(prediction_path),
         view_listed=listed,
     )
+
+
+def pose_names_follow_numeric_order(poses: list[LoadedPose]) -> bool:
+    names = [pose.name for pose in poses]
+    return names == sorted(names, key=_object_sort_key)
 
 
 def _object_sort_key(name: str) -> tuple[int, str]:

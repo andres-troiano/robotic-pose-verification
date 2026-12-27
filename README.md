@@ -14,7 +14,7 @@ A geometrically valid prediction agrees with a reference placement under a defin
 
 ## Implementation status
 
-The package can replay one support-based decision per view from a local derived proposal table, and it can reconstruct one ROBI view from local CAD, ordinary depth, calibration and PPF inputs. Model fitting and calibrated scoring are not implemented yet.
+The package can replay one support-based decision per view from a local derived proposal table, and it can reconstruct original ROBI views from local CAD, ordinary depth, calibration and PPF inputs. Model fitting and calibrated scoring are not implemented yet.
 
 ## Setup
 
@@ -67,6 +67,15 @@ uv run python -m pose_verification.cli.reconstruct_view \
   --output-dir artifacts/geometry/tube_fitting/scene_4/view_10
 ```
 
+The same reconstruction path can process the 18 development observations of Tube fitting and Zigzag, scenes 1–9, Ensenso view 10:
+
+```bash
+uv run python -m pose_verification.cli.acquire_robi_views --root data/robi
+uv run python -m pose_verification.cli.reconstruct_views \
+  --root data/robi \
+  --output-dir artifacts/geometry/pilot
+```
+
 A separate comparison step can join those outputs to a derived pilot table:
 
 ```bash
@@ -76,6 +85,13 @@ uv run python -m pose_verification.cli.compare_pilot_view \
   --decisions artifacts/geometry/tube_fitting/scene_4/view_10/decisions.json \
   --pilot-csv data/pilot/ROBI_pilot_labels.csv \
   --output artifacts/geometry/tube_fitting/scene_4/view_10/pilot_comparison.json
+
+uv run python -m pose_verification.cli.compare_pilot_views \
+  --candidates artifacts/geometry/pilot/candidates.csv \
+  --references artifacts/geometry/pilot/references.csv \
+  --views artifacts/geometry/pilot/views.csv \
+  --pilot-csv data/pilot/ROBI_pilot_labels.csv \
+  --output artifacts/geometry/pilot/pilot_comparison.json
 ```
 
 ## Project map

@@ -68,20 +68,48 @@ class HTTPRangeFile(io.RawIOBase):
 
 
 def extract_zip_member(url: str, member: str, destination: Path) -> dict[str, object]:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    remote = HTTPRangeFile(url)
-    with zipfile.ZipFile(remote) as archive:
-        payload = archive.read(member)
-    if payload[:15].lower().startswith(b"<!doctype html") or payload[:6].lower() == b"<html>":
-        raise RuntimeError(f"download for {member} returned HTML")
-    destination.write_bytes(payload)
-    return {
-        "member": member,
-        "path": str(destination),
-        "bytes": len(payload),
-        "sha256": hashlib.sha256(payload).hexdigest(),
-        "archive_bytes": remote.size,
-    }
+    return extract_zip_members(url, [(member, destination)])[0]
+
+
+def extract_zip_members(
+    url: str,
+    items: list[tuple[str, Path]],
+    *,
+    reuse_existing: bool = True,
+) -> list[dict[str, object]]:
+    pending = [
+        (member, destination)
+        for member, destination in items
+        if not (reuse_existing and destination.is_file() and destination.stat().st_size > 0)
+    ]
+    pending_set = set(pending)
+    records: list[dict[str, object]] = []
+    archive_bytes = None
+    if pending:
+        remote = HTTPRangeFile(url)
+        archive_bytes = remote.size
+        with zipfile.ZipFile(remote) as archive:
+            names = set(archive.namelist())
+            for member, destination in pending:
+                if member not in names:
+                    raise FileNotFoundError(f"{member} missing from remote archive")
+                payload = archive.read(member)
+                if payload[:15].lower().startswith(b"<!doctype html") or payload[:6].lower() == b"<html>":
+                    raise RuntimeError(f"download for {member} returned HTML")
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(payload)
+    for member, destination in items:
+        records.append(
+            {
+                "member": member,
+                "path": str(destination),
+                "bytes": destination.stat().st_size,
+                "sha256": sha256_file(destination),
+                "archive_bytes": archive_bytes,
+                "reused_existing": (member, destination) not in pending_set,
+            }
+        )
+    return records
 
 
 def sha256_file(path: Path) -> str:
