@@ -2,7 +2,9 @@ import numpy as np
 import pytest
 
 from pose_verification.geometry.transforms import (
+    check_oriented_transform,
     check_rigid_transform,
+    inspect_rotation_block,
     invert_rigid,
     object_to_camera,
     transform_points,
@@ -42,3 +44,53 @@ def test_nonfinite_transform_is_rejected() -> None:
     check = check_rigid_transform(matrix)
     assert check.valid is False
     assert "nonfinite" in check.reasons
+    oriented = check_oriented_transform(matrix)
+    assert oriented.valid is False
+    assert "nonfinite" in oriented.reasons
+
+
+def test_oriented_check_rejects_reflection() -> None:
+    matrix = np.eye(4)
+    matrix[0, 0] = -1.0
+    check = check_oriented_transform(matrix)
+    assert check.valid is False
+    assert "reflection" in check.reasons
+    assert check.determinant < 0.0
+
+
+def test_oriented_check_rejects_unit_determinant_shear() -> None:
+    matrix = np.eye(4)
+    matrix[0, 1] = 0.1
+    assert float(np.linalg.det(matrix[:3, :3])) == pytest.approx(1.0)
+    diagnostics = inspect_rotation_block(matrix)
+    assert diagnostics.max_abs_gram_rt_r > 1e-5
+    strict = check_rigid_transform(matrix)
+    oriented = check_oriented_transform(matrix)
+    assert strict.valid is False
+    assert oriented.valid is False
+    assert "orthogonality" in oriented.reasons
+
+
+def test_oriented_check_rejects_scaled_rotation() -> None:
+    matrix = np.eye(4)
+    matrix[:3, :3] *= 1.01
+    oriented = check_oriented_transform(matrix)
+    assert oriented.valid is False
+    assert "orthogonality" in oriented.reasons
+    assert oriented.determinant > 0.0
+
+
+def test_near_unit_determinant_with_small_gram_residual() -> None:
+    scale = 1.000004
+    matrix = np.eye(4)
+    matrix[:3, :3] *= scale
+    diagnostics = inspect_rotation_block(matrix)
+    assert diagnostics.max_abs_gram_rt_r <= 1e-5
+    assert abs(diagnostics.determinant - 1.0) > 1e-5
+    strict = check_rigid_transform(matrix)
+    oriented = check_oriented_transform(matrix)
+    assert strict.valid is False
+    assert "determinant" in strict.reasons
+    assert oriented.valid is True
+    assert oriented.unit_determinant_flag is True
+    assert oriented.orthogonal is True

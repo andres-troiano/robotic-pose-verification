@@ -79,6 +79,19 @@ class OutcomeCounts:
         )
 
 
+def operational_references(
+    references: Sequence[CandidateReference],
+    valid_transform_keys: set[str],
+) -> list[CandidateReference]:
+    """Drop invalid transforms from availability and later candidate losses."""
+
+    return [
+        reference
+        for reference in references
+        if reference.candidate_key in valid_transform_keys
+    ]
+
+
 def evaluate_view_outcomes(
     decisions: Sequence[ViewDecision],
     references: Sequence[CandidateReference],

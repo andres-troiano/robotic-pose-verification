@@ -7,6 +7,7 @@ from pose_verification.evaluation.handoffs import (
     INCORRECT_HANDOFF_VALID_ALTERNATIVE,
     CandidateReference,
     evaluate_view_outcomes,
+    operational_references,
     summarize_outcomes,
 )
 
@@ -116,3 +117,42 @@ def test_four_primary_counts_partition_inventory_and_zero_coverage() -> None:
     assert silent_summary.coverage == 0.0
     assert silent_summary.selective_risk is None
     assert silent_summary.partitioned_total() == len(inventory)
+
+
+def test_invalid_reference_positive_row_is_excluded_from_availability() -> None:
+    inventory = ["v1"]
+    candidates = [
+        CandidateScore("v1|0", "v1", 0.4, eligible=True),
+        CandidateScore("v1|1", "v1", 0.0, eligible=False),
+    ]
+    decisions = _decide(candidates, inventory)
+    references = [
+        CandidateReference("v1|0", "v1", False, 6.0),
+        CandidateReference("v1|1", "v1", True, 1.0),
+    ]
+    leaked = evaluate_view_outcomes(decisions, references, inventory)
+    assert leaked[0].available is True
+    operational = operational_references(references, {"v1|0"})
+    outcomes = evaluate_view_outcomes(decisions, operational, inventory)
+    assert outcomes[0].available is False
+    assert outcomes[0].outcome == INCORRECT_HANDOFF_NO_VALID_OPTION
+    assert outcomes[0].eligible_available is False
+
+
+def test_valid_off_image_proposal_remains_in_availability_oracle() -> None:
+    inventory = ["v1"]
+    candidates = [
+        CandidateScore("v1|0", "v1", 0.4, eligible=True),
+        CandidateScore("v1|1", "v1", 0.0, eligible=False),
+    ]
+    decisions = _decide(candidates, inventory)
+    references = [
+        CandidateReference("v1|0", "v1", False, 6.0),
+        CandidateReference("v1|1", "v1", True, 1.0),
+    ]
+    operational = operational_references(references, {"v1|0", "v1|1"})
+    outcomes = evaluate_view_outcomes(decisions, operational, inventory)
+    assert outcomes[0].available is True
+    assert outcomes[0].eligible_available is False
+    assert outcomes[0].outcome == INCORRECT_HANDOFF_VALID_ALTERNATIVE
+    assert outcomes[0].winner_key == "v1|0"
