@@ -14,7 +14,7 @@ A geometrically valid prediction agrees with a reference placement under a defin
 
 ## Implementation status
 
-The package can replay one support-based decision per view from a local derived proposal table, and it can reconstruct original ROBI views from local CAD, ordinary depth, calibration and PPF inputs. Model fitting and calibrated scoring are not implemented yet.
+The package can replay one support-based decision per view from a local derived proposal table, and it can reconstruct original ROBI views from local CAD, ordinary depth, calibration and PPF inputs. New reconstructions admit a PPF transform when it is finite, homogeneous, positively oriented and close to orthogonal in float64. A determinant away from 1 is recorded as a diagnostic flag. Model fitting and calibrated scoring are not implemented yet.
 
 ## Setup
 
@@ -53,7 +53,7 @@ Original ROBI files are required locally. Pass every input path explicitly. The 
 uv run python -m pose_verification.cli.acquire_robi_view --root data/robi
 ```
 
-The reconstruction command then uses those files:
+The reconstruction command then uses those files. The default PPF policy is `oriented`. Pass `--ppf-policy strict` to reproduce the historical unit-determinant admission rule. Single-view reconstruction keeps the full alignment diagnostic by default. Existing output directories are not overwritten.
 
 ```bash
 uv run python -m pose_verification.cli.reconstruct_view \
@@ -64,34 +64,35 @@ uv run python -m pose_verification.cli.reconstruct_view \
   --annotations data/robi/Tube_fitting/Scene_4/GT_world2obj.json \
   --predictions data/robi/baseline/Ensenso/Tube_fitting/PPF/Scene4/view_10.json \
   --view-list data/robi/Tube_fitting/Scene_4/Ensenso/list.txt \
-  --output-dir artifacts/geometry/tube_fitting/scene_4/view_10
+  --output-dir artifacts/geometry/tube_fitting/scene_4/view_10_oriented
 ```
 
-The same reconstruction path can process the 18 development observations of Tube fitting and Zigzag, scenes 1–9, Ensenso view 10:
+The same reconstruction path can process the 18 development observations of Tube fitting and Zigzag, scenes 1–9, Ensenso view 10. Batch reconstruction defaults to lean diagnostics, which keep per-view input, transform, rendering, ranking and label checks while skipping joint scene renders, inverted-frame controls and diagnostic figures:
 
 ```bash
 uv run python -m pose_verification.cli.acquire_robi_views --root data/robi
 uv run python -m pose_verification.cli.reconstruct_views \
   --root data/robi \
-  --output-dir artifacts/geometry/pilot
+  --output-dir artifacts/geometry/development_views \
+  --diagnostics lean
 ```
 
 A separate comparison step can join those outputs to a derived pilot table:
 
 ```bash
 uv run python -m pose_verification.cli.compare_pilot_view \
-  --candidates artifacts/geometry/tube_fitting/scene_4/view_10/candidates.csv \
-  --references artifacts/geometry/tube_fitting/scene_4/view_10/references.csv \
-  --decisions artifacts/geometry/tube_fitting/scene_4/view_10/decisions.json \
+  --candidates artifacts/geometry/tube_fitting/scene_4/view_10_oriented/candidates.csv \
+  --references artifacts/geometry/tube_fitting/scene_4/view_10_oriented/references.csv \
+  --decisions artifacts/geometry/tube_fitting/scene_4/view_10_oriented/decisions.json \
   --pilot-csv data/pilot/ROBI_pilot_labels.csv \
-  --output artifacts/geometry/tube_fitting/scene_4/view_10/pilot_comparison.json
+  --output artifacts/geometry/tube_fitting/scene_4/view_10_oriented/pilot_comparison.json
 
 uv run python -m pose_verification.cli.compare_pilot_views \
-  --candidates artifacts/geometry/pilot/candidates.csv \
-  --references artifacts/geometry/pilot/references.csv \
-  --views artifacts/geometry/pilot/views.csv \
+  --candidates artifacts/geometry/development_views/candidates.csv \
+  --references artifacts/geometry/development_views/references.csv \
+  --views artifacts/geometry/development_views/views.csv \
   --pilot-csv data/pilot/ROBI_pilot_labels.csv \
-  --output artifacts/geometry/pilot/pilot_comparison.json
+  --output artifacts/geometry/development_views/pilot_comparison.json
 ```
 
 ## Project map

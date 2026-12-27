@@ -2,7 +2,9 @@ import numpy as np
 import pytest
 
 from pose_verification.geometry.transforms import (
+    as_matrix,
     check_oriented_transform,
+    check_ppf_transform,
     check_rigid_transform,
     inspect_rotation_block,
     invert_rigid,
@@ -94,3 +96,16 @@ def test_near_unit_determinant_with_small_gram_residual() -> None:
     assert oriented.valid is True
     assert oriented.unit_determinant_flag is True
     assert oriented.orthogonal is True
+    default = check_ppf_transform(matrix)
+    assert default.valid is True
+    with pytest.raises(ValueError, match="cannot invert invalid transform"):
+        invert_rigid(matrix)
+    mapped = object_to_camera(np.eye(4), matrix)
+    assert mapped[0, 0] == pytest.approx(scale)
+
+
+def test_transform_shape_is_required() -> None:
+    with pytest.raises(ValueError, match="16 values"):
+        as_matrix([1.0, 0.0, 0.0])
+    with pytest.raises(ValueError, match="shape"):
+        check_oriented_transform(np.eye(3))

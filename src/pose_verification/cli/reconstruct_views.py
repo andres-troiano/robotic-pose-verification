@@ -15,9 +15,16 @@ from pose_verification.datasets.robi_inventory import (
     development_view_inventory,
     view_paths,
 )
+from pose_verification.datasets.robi_scene import load_pose_table, view_list_labels
+from pose_verification.geometry.camera import load_camera_yaml
 from pose_verification.geometry.mesh import load_stl_mm, mesh_bounds
 from pose_verification.geometry.surface import rotational_surface_report
 from pose_verification.geometry.symmetry import AxisLine
+from pose_verification.geometry.transforms import (
+    PPF_POLICIES,
+    PPF_POLICY_ORIENTED,
+    ppf_policy_record,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -26,9 +33,26 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--output-dir", required=True, type=Path)
+    parser.add_argument(
+        "--ppf-policy",
+        choices=PPF_POLICIES,
+        default=PPF_POLICY_ORIENTED,
+    )
+    parser.add_argument(
+        "--diagnostics",
+        choices=("full", "lean"),
+        default="lean",
+    )
     args = parser.parse_args(argv)
 
     started = time.perf_counter()
+    if args.output_dir.exists() and any(args.output_dir.iterdir()):
+        print(
+            f"refusing to overwrite existing reconstruction outputs: {args.output_dir}",
+            file=sys.stderr,
+        )
+        return 1
+
     inventory = development_view_inventory()
     audit = _audit_inventory(args.root, inventory)
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -40,20 +64,38 @@ def main(argv: list[str] | None = None) -> int:
         json.dumps(audit, indent=2) + "\n",
         encoding="utf-8",
     )
-    if audit["missing"] or audit["corrupt"] or audit["duplicate_keys"]:
+    if audit["missing"] or audit["corrupt"] or audit["duplicate_keys"] or audit["empty_files"]:
         print(json.dumps(audit, indent=2), file=sys.stderr)
         return 1
 
-    axis_report = _cad_axis_diagnostics(args.root)
-    (args.output_dir / "axis_diagnostic.json").write_text(
-        json.dumps(axis_report, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    if args.diagnostics == "full":
+        axis_report = _cad_axis_diagnostics(args.root)
+        (args.output_dir / "axis_diagnostic.json").write_text(
+            json.dumps(axis_report, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    meshes = {
+        "Tube_fitting.stl": load_stl_mm(args.root / "cad" / "Tube_fitting.stl"),
+        "Zigzag.stl": load_stl_mm(args.root / "cad" / "Zigzag.stl"),
+    }
+    camera_path = args.root / "toolkit" / "cam" / "Ensenso_DEPTH.yml"
+    intrinsics = load_camera_yaml(camera_path)
+    annotation_cache: dict[tuple[str, int], list] = {}
+    view_list_cache: dict[tuple[str, int], set[str]] = {}
 
     candidate_rows: list[dict] = []
     reference_rows: list[dict] = []
     view_rows: list[dict] = []
     input_bytes = 0
+    stage_totals = {
+        "load": 0.0,
+        "alignment": 0.0,
+        "isolated_render_and_evidence": 0.0,
+        "selection": 0.0,
+        "reference_labels": 0.0,
+        "write": 0.0,
+    }
     for view in inventory:
         paths = view_paths(args.root, view)
         view_dir = (
@@ -62,7 +104,10 @@ def main(argv: list[str] | None = None) -> int:
             / f"scene_{view.scene}"
             / f"view_{view.view}"
         )
-        overlay = (2, 28) if view.category == "tube_fitting" and view.scene == 4 else None
+        scene_key = (view.category, view.scene)
+        if scene_key not in annotation_cache:
+            annotation_cache[scene_key] = load_pose_table(paths.annotations)
+            view_list_cache[scene_key] = view_list_labels(paths.view_list)
         result = reconstruct_observation(
             cad_path=paths.cad,
             depth_path=paths.depth,
@@ -77,11 +122,19 @@ def main(argv: list[str] | None = None) -> int:
             sensor=view.sensor,
             generator=view.generator,
             view=view.view,
-            overlay_candidates=overlay,
+            overlay_candidates=None,
+            ppf_policy=args.ppf_policy,
+            diagnostics=args.diagnostics,
+            mesh=meshes[view.spec.cad_name],
+            intrinsics=intrinsics,
+            annotations_world=annotation_cache[scene_key],
+            view_listed=f"view_{view.view}" in view_list_cache[scene_key],
         )
         candidate_rows.extend(result["candidates"])
         reference_rows.extend(result["references"])
         input_bytes += int(result["input_bytes"])
+        for name, value in result["runtime_stages_s"].items():
+            stage_totals[name] += float(value)
         decisions = result["decisions"]
         outcomes = decisions["outcomes"]["10pct"]
         view_rows.append(
@@ -90,6 +143,7 @@ def main(argv: list[str] | None = None) -> int:
                 "category": view.category,
                 "scene": view.scene,
                 "n_candidates": result["manifest"]["n_predictions"],
+                "n_valid_predictions": result["manifest"]["n_valid_predictions"],
                 "n_annotations": result["manifest"]["n_annotations"],
                 "always_forward_winner": decisions["always_forward"]["winner_key"],
                 "always_forward_score": decisions["always_forward"]["winner_score"],
@@ -106,6 +160,8 @@ def main(argv: list[str] | None = None) -> int:
                 "runtime_s": result["runtime_s"],
                 "annotation_convention": result["manifest"]["stored_annotation_convention"],
                 "prediction_convention": result["manifest"]["stored_prediction_convention"],
+                "ppf_policy": args.ppf_policy,
+                "diagnostics": args.diagnostics,
             }
         )
         print(f"reconstructed {view.view_key}", flush=True)
@@ -116,7 +172,10 @@ def main(argv: list[str] | None = None) -> int:
     runtime = {
         "views": len(inventory),
         "candidates": len(candidate_rows),
+        "ppf_policy": ppf_policy_record(args.ppf_policy),
+        "diagnostics": args.diagnostics,
         "runtime_s": time.perf_counter() - started,
+        "runtime_stages_s": stage_totals,
         "input_bytes": input_bytes,
         "unique_cad_bytes": sum(
             (args.root / "cad" / name).stat().st_size

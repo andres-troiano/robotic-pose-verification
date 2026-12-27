@@ -7,3 +7,4 @@ def test_batch_and_single_view_share_reconstruction_entrypoint() -> None:
     assert reconstruct_observation.__name__ == "reconstruct_observation"
     assert reconstruct_views_main.__name__ == "main"
     assert development_view_inventory()[3].view_key == "tube_fitting|4|Ensenso|PPF|10"
+    assert development_view_inventory()[9].view_key == "zigzag|1|Ensenso|PPF|10"

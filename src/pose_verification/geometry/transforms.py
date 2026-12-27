@@ -11,6 +11,10 @@ ORTHOGONAL_ATOL = 1e-5
 DETERMINANT_ATOL = 1e-5
 # numpy.allclose defaults include rtol=1e-5 in addition to the atol above.
 ALLCLOSE_DEFAULT_RTOL = 1e-5
+GRAM_RTOL = 0.0
+PPF_POLICY_ORIENTED = "oriented"
+PPF_POLICY_STRICT = "strict"
+PPF_POLICIES = (PPF_POLICY_ORIENTED, PPF_POLICY_STRICT)
 
 
 @dataclass(frozen=True)
@@ -38,8 +42,19 @@ class RotationDiagnostics:
 
 
 def as_matrix(values: object) -> np.ndarray:
-    matrix = np.asarray(values, dtype=np.float64).reshape(4, 4)
-    return matrix
+    array = np.asarray(values, dtype=np.float64)
+    if array.size != 16:
+        raise ValueError(
+            f"transform must contain 16 values, got shape {tuple(array.shape)}"
+        )
+    return array.reshape(4, 4)
+
+
+def require_transform_matrix(matrix: np.ndarray) -> np.ndarray:
+    array = np.asarray(matrix, dtype=np.float64)
+    if array.shape != (4, 4):
+        raise ValueError(f"transform must have shape (4, 4), got {array.shape}")
+    return array
 
 
 def inspect_rotation_block(matrix: np.ndarray) -> RotationDiagnostics:
@@ -115,6 +130,7 @@ def singular_value_displacement_bound_mm(
 def check_rigid_transform(matrix: np.ndarray) -> TransformCheck:
     """Strict historical check: allclose orthogonality and unit determinant."""
 
+    matrix = require_transform_matrix(matrix)
     reasons: list[str] = []
     finite = bool(np.isfinite(matrix).all())
     if not finite:
@@ -156,6 +172,7 @@ def check_oriented_transform(matrix: np.ndarray) -> TransformCheck:
     onto SO(3).
     """
 
+    matrix = require_transform_matrix(matrix)
     reasons: list[str] = []
     finite = bool(np.isfinite(matrix).all())
     if not finite:
@@ -187,7 +204,62 @@ def check_oriented_transform(matrix: np.ndarray) -> TransformCheck:
     )
 
 
+def check_ppf_transform(
+    matrix: np.ndarray,
+    policy: str = PPF_POLICY_ORIENTED,
+) -> TransformCheck:
+    """Validate one source PPF block under the named admission policy."""
+
+    if policy == PPF_POLICY_ORIENTED:
+        return check_oriented_transform(matrix)
+    if policy == PPF_POLICY_STRICT:
+        return check_rigid_transform(matrix)
+    raise ValueError(f"unknown PPF policy: {policy}")
+
+
+def ppf_policy_record(policy: str) -> dict[str, object]:
+    """Describe the recorded PPF predicate, including homogeneous-row tolerances."""
+
+    if policy not in PPF_POLICIES:
+        raise ValueError(f"unknown PPF policy: {policy}")
+    shared = {
+        "precision": "float64",
+        "shape": "(4, 4)",
+        "finite": "all entries finite",
+        "homogeneous_atol": HOMOGENEOUS_ATOL,
+        "homogeneous_rtol": ALLCLOSE_DEFAULT_RTOL,
+        "homogeneous": (
+            "numpy.allclose(row, (0, 0, 0, 1), atol=1e-6) with default rtol=1e-5"
+        ),
+        "projection": "none",
+        "repair": "none",
+    }
+    if policy == PPF_POLICY_STRICT:
+        return {
+            "name": PPF_POLICY_STRICT,
+            **shared,
+            "orthogonality": (
+                "numpy.allclose(R.T @ R, I, atol=1e-5) with default rtol=1e-5"
+            ),
+            "orthogonal_atol": ORTHOGONAL_ATOL,
+            "orthogonal_rtol": ALLCLOSE_DEFAULT_RTOL,
+            "determinant": "abs(det(R) - 1) <= 1e-5",
+            "determinant_atol": DETERMINANT_ATOL,
+            "unit_determinant_flag": "abs(det(R) - 1) > 1e-5",
+        }
+    return {
+        "name": PPF_POLICY_ORIENTED,
+        **shared,
+        "orthogonality": "max(abs(R.T @ R - I)) <= 1e-5 with rtol=0",
+        "orthogonal_atol": ORTHOGONAL_ATOL,
+        "orthogonal_rtol": GRAM_RTOL,
+        "determinant": "det(R) > 0",
+        "unit_determinant_flag": "abs(det(R) - 1) > 1e-5 is diagnostic only",
+    }
+
+
 def invert_rigid(matrix: np.ndarray) -> np.ndarray:
+    matrix = require_transform_matrix(matrix)
     check = check_rigid_transform(matrix)
     if not check.valid:
         raise ValueError(f"cannot invert invalid transform: {check.reasons}")

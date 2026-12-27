@@ -62,12 +62,18 @@ def main(argv: list[str] | None = None) -> int:
             continue
         recon = reconstructed[key]
         refer = references[key]
+        support_defined = recon.get("support", "") != ""
         row = {
             "candidate_key": key,
             "view_key": proposal.view_key,
-            "support_reconstructed": float(recon["support"]),
+            "support_defined": support_defined,
+            "support_reconstructed": float(recon["support"]) if support_defined else None,
             "support_pilot": proposal.support_v10,
-            "support_abs_delta": abs(float(recon["support"]) - proposal.support_v10),
+            "support_abs_delta": (
+                abs(float(recon["support"]) - proposal.support_v10)
+                if support_defined
+                else None
+            ),
             "error_sym_reconstructed": float(refer["max_displacement_sym_mm"]),
             "error_sym_pilot": proposal.max_displacement_sym_mm,
             "error_sym_abs_delta": abs(
@@ -177,13 +183,23 @@ def main(argv: list[str] | None = None) -> int:
         "extra_keys": extra,
         "support_atol": SUPPORT_ATOL,
         "error_atol_mm": ERROR_ATOL_MM,
-        "max_support_abs_delta": max((row["support_abs_delta"] for row in rows), default=None),
+        "max_support_abs_delta": max(
+            (
+                row["support_abs_delta"]
+                for row in rows
+                if row["support_abs_delta"] is not None
+            ),
+            default=None,
+        ),
         "max_error_sym_abs_delta": max(
             (row["error_sym_abs_delta"] for row in rows), default=None
         ),
         "n_support_outside_atol": sum(
-            row["support_abs_delta"] > SUPPORT_ATOL for row in rows
+            row["support_abs_delta"] is not None
+            and row["support_abs_delta"] > SUPPORT_ATOL
+            for row in rows
         ),
+        "n_undefined_support": sum(not row["support_defined"] for row in rows),
         "n_sym_error_outside_atol": sum(
             row["error_sym_abs_delta"] > ERROR_ATOL_MM for row in rows
         ),
