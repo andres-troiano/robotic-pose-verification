@@ -14,7 +14,7 @@ A geometrically valid prediction agrees with a reference placement under a defin
 
 ## Implementation status
 
-This repository is a packaging scaffold. It provides an installable `pose_verification` package, a public import smoke test and project documentation. Geometry, labels, scoring, models and evaluation are not implemented yet.
+The package can replay one support-based decision per view from a local derived proposal table, then join reference labels for outcome counts. Geometry reconstruction, rendering, model fitting and calibrated scoring are not implemented yet.
 
 ## Setup
 
@@ -32,9 +32,25 @@ uv run pytest
 
 The public tests import the installed package. They do not require local datasets or private working files.
 
+## Pilot decision replay
+
+A local derived CSV is required. The public repository does not include that table. Pass the input and output paths explicitly:
+
+```bash
+uv run python -m pose_verification.cli.replay_pilot \
+  --csv data/pilot/ROBI_pilot_labels.csv \
+  --output-dir artifacts/pilot \
+  --report artifacts/pilot/summary.md
+```
+
+The command ranks candidates by view-10 geometric support, applies an always-forward rule and a raw-support illustration at `>= 0.70`, and writes a per-view audit table plus a Markdown summary. The `0.70` cutoff is not a probability. Exact score ties use a documented seed in `pose_verification.decisions.selection`.
+
 ## Project map
 
-- `src/pose_verification/` — import package
+- `src/pose_verification/datasets/` — derived ROBI table input
+- `src/pose_verification/decisions/` — ranking and abstention
+- `src/pose_verification/evaluation/` — labels and handoff outcomes
+- `src/pose_verification/cli/` — command-line orchestration
 - `tests/` — public tests
 - `AGENTS.md` — contributor conventions
 
