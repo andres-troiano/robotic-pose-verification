@@ -4,7 +4,10 @@ version = "0.1.0"
 description = "Verification of proposed 6D poses for robotic bin picking"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "numpy>=2.5.5",
+    "pillow>=13.0.0",
+]
 
 [dependency-groups]
 dev = [

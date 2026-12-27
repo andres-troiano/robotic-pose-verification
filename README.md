@@ -14,7 +14,7 @@ A geometrically valid prediction agrees with a reference placement under a defin
 
 ## Implementation status
 
-The package can replay one support-based decision per view from a local derived proposal table, then join reference labels for outcome counts. Geometry reconstruction, rendering, model fitting and calibrated scoring are not implemented yet.
+The package can replay one support-based decision per view from a local derived proposal table, and it can reconstruct one ROBI view from local CAD, ordinary depth, calibration and PPF inputs. Model fitting and calibrated scoring are not implemented yet.
 
 ## Setup
 
@@ -45,11 +45,46 @@ uv run python -m pose_verification.cli.replay_pilot \
 
 The command ranks candidates by view-10 geometric support, applies an always-forward rule and a raw-support illustration at `>= 0.70`, and writes a per-view audit table plus a Markdown summary. The `0.70` cutoff is not a probability. Exact score ties use a documented seed in `pose_verification.decisions.selection`.
 
+## Single-view geometry reconstruction
+
+Original ROBI files are required locally. Pass every input path explicitly. The reconstruction command does not read the pilot CSV. Optional acquisition writes only the members needed for one Tube fitting Ensenso view into a local root:
+
+```bash
+uv run python -m pose_verification.cli.acquire_robi_view --root data/robi
+```
+
+The reconstruction command then uses those files:
+
+```bash
+uv run python -m pose_verification.cli.reconstruct_view \
+  --cad data/robi/cad/Tube_fitting.stl \
+  --depth data/robi/Tube_fitting/Scene_4/Ensenso/Depth/DEPTH_view_10.png \
+  --depth-meta data/robi/Tube_fitting/Scene_4/Ensenso/Depth/DEPTH_view_10.json \
+  --camera data/robi/toolkit/cam/Ensenso_DEPTH.yml \
+  --annotations data/robi/Tube_fitting/Scene_4/GT_world2obj.json \
+  --predictions data/robi/baseline/Ensenso/Tube_fitting/PPF/Scene4/view_10.json \
+  --view-list data/robi/Tube_fitting/Scene_4/Ensenso/list.txt \
+  --output-dir artifacts/geometry/tube_fitting/scene_4/view_10
+```
+
+A separate comparison step can join those outputs to a derived pilot table:
+
+```bash
+uv run python -m pose_verification.cli.compare_pilot_view \
+  --candidates artifacts/geometry/tube_fitting/scene_4/view_10/candidates.csv \
+  --references artifacts/geometry/tube_fitting/scene_4/view_10/references.csv \
+  --decisions artifacts/geometry/tube_fitting/scene_4/view_10/decisions.json \
+  --pilot-csv data/pilot/ROBI_pilot_labels.csv \
+  --output artifacts/geometry/tube_fitting/scene_4/view_10/pilot_comparison.json
+```
+
 ## Project map
 
-- `src/pose_verification/datasets/` — derived ROBI table input
+- `src/pose_verification/datasets/` — derived tables and original ROBI scene inputs
+- `src/pose_verification/geometry/` — transforms, CAD, cameras and symmetry
+- `src/pose_verification/rendering/` — CPU depth rendering
 - `src/pose_verification/decisions/` — ranking and abstention
-- `src/pose_verification/evaluation/` — labels and handoff outcomes
+- `src/pose_verification/evaluation/` — labels, support, displacement and handoff outcomes
 - `src/pose_verification/cli/` — command-line orchestration
 - `tests/` — public tests
 - `AGENTS.md` — contributor conventions
