@@ -1,6 +1,6 @@
 # Batch preprocessing of signed tensors
 
-`pose_verification.preprocessing` converts verified native evidence maps into signed 64 × 64 float32 tensors in resumable batches. It calls the same `pooled_signed_tensor` function as the development cache and stores only signed tensors. Unsigned inputs are still derived downstream with `unsigned_from_signed`. This is an engineering path for development inputs. The cross-category transfer specification remains a draft, and `require_frozen` still blocks transfer execution.
+`pose_verification.preprocessing` converts verified native evidence maps into signed 64 × 64 float32 tensors in resumable batches. It calls the same `pooled_signed_tensor` function as the development cache and stores only signed tensors. Unsigned inputs are still derived downstream with `unsigned_from_signed`. This is an engineering path for development inputs. The cross-category transfer specification is frozen as a procedure, and outer execution still requires certified geometry and the remaining preflight gates.
 
 ## Data flow
 

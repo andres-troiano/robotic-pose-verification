@@ -114,6 +114,91 @@ def point_to_mesh_distances_mm(points: np.ndarray, mesh: TriangleMesh) -> np.nda
     return best
 
 
+def batched_point_to_mesh_distances_mm(
+    points: np.ndarray,
+    mesh: TriangleMesh,
+    *,
+    triangle_batch: int = 64,
+) -> np.ndarray:
+    """Same point-to-triangle distances as the reference loop, evaluated in batches."""
+
+    queries = np.asarray(points, dtype=np.float64)
+    triangles = mesh_triangles(mesh)
+    best = np.full(queries.shape[0], np.inf, dtype=np.float64)
+    for start in range(0, triangles.shape[0], triangle_batch):
+        block = triangles[start : start + triangle_batch]
+        closest = _closest_points_on_triangles(queries, block)
+        delta = queries[:, None, :] - closest
+        distance = np.linalg.norm(delta, axis=2)
+        best = np.minimum(best, distance.min(axis=1))
+    return best
+
+
+def _closest_points_on_triangles(points: np.ndarray, triangles: np.ndarray) -> np.ndarray:
+    a = triangles[None, :, 0, :]
+    b = triangles[None, :, 1, :]
+    c = triangles[None, :, 2, :]
+    p = points[:, None, :]
+    ab = b - a
+    ac = c - a
+    ap = p - a
+    d1 = np.sum(ap * ab, axis=2)
+    d2 = np.sum(ap * ac, axis=2)
+    bp = p - b
+    d3 = np.sum(bp * ab, axis=2)
+    d4 = np.sum(bp * ac, axis=2)
+    cp = p - c
+    d5 = np.sum(cp * ab, axis=2)
+    d6 = np.sum(cp * ac, axis=2)
+
+    closest = np.empty((points.shape[0], triangles.shape[0], 3), dtype=np.float64)
+    assigned = np.zeros((points.shape[0], triangles.shape[0]), dtype=bool)
+
+    mask = (d1 <= 0.0) & (d2 <= 0.0)
+    closest[mask] = np.broadcast_to(a, closest.shape)[mask]
+    assigned |= mask
+
+    mask = (~assigned) & (d3 >= 0.0) & (d4 <= d3)
+    closest[mask] = np.broadcast_to(b, closest.shape)[mask]
+    assigned |= mask
+
+    mask = (~assigned) & (d6 >= 0.0) & (d5 <= d6)
+    closest[mask] = np.broadcast_to(c, closest.shape)[mask]
+    assigned |= mask
+
+    vc = d1 * d4 - d3 * d2
+    mask = (~assigned) & (vc <= 0.0) & (d1 >= 0.0) & (d3 <= 0.0)
+    denom = d1 - d3
+    t = np.divide(d1, denom, out=np.zeros_like(d1), where=denom != 0.0)
+    edge = a + t[:, :, None] * ab
+    closest[mask] = edge[mask]
+    assigned |= mask
+
+    vb = d5 * d2 - d1 * d6
+    mask = (~assigned) & (vb <= 0.0) & (d2 >= 0.0) & (d6 <= 0.0)
+    denom = d2 - d6
+    t = np.divide(d2, denom, out=np.zeros_like(d2), where=denom != 0.0)
+    edge = a + t[:, :, None] * ac
+    closest[mask] = edge[mask]
+    assigned |= mask
+
+    va = d3 * d6 - d5 * d4
+    mask = (~assigned) & (va <= 0.0) & ((d4 - d3) >= 0.0) & ((d5 - d6) >= 0.0)
+    denom = (d4 - d3) + (d5 - d6)
+    t = np.divide(d4 - d3, denom, out=np.zeros_like(d1), where=denom != 0.0)
+    edge = b + t[:, :, None] * (c - b)
+    closest[mask] = edge[mask]
+    assigned |= mask
+
+    mask = ~assigned
+    denom = va + vb + vc
+    v = np.divide(vb, denom, out=np.zeros_like(d1), where=denom != 0.0)
+    w = np.divide(vc, denom, out=np.zeros_like(d1), where=denom != 0.0)
+    face = a + v[:, :, None] * ab + w[:, :, None] * ac
+    closest[mask] = face[mask]
+    return closest
+
+
 def summarize_distances(distances_mm: np.ndarray) -> DistanceSummary:
     return DistanceSummary(
         sample_count=int(distances_mm.size),

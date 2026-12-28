@@ -2,6 +2,8 @@ import numpy as np
 
 from pose_verification.geometry.mesh import TriangleMesh
 from pose_verification.geometry.surface import (
+    batched_point_to_mesh_distances_mm,
+    point_to_mesh_distances_mm,
     rotational_surface_report,
     section_centres,
 )
@@ -45,6 +47,14 @@ def test_offset_axis_sections_recover_known_centre() -> None:
     )
     assert report["forward"]["sampled_max_mm"] < 1e-6
     assert origin["forward"]["sampled_max_mm"] > 1.0
+
+
+def test_batched_surface_distances_match_the_reference_loop() -> None:
+    mesh = _hex_prism(offset_x=0.4, offset_z=-0.2)
+    points = mesh.vertices_mm + np.array([0.1, 0.0, -0.05])
+    reference = point_to_mesh_distances_mm(points, mesh)
+    batched = batched_point_to_mesh_distances_mm(points, mesh)
+    assert np.allclose(batched, reference, atol=1e-12, rtol=0.0)
 
 
 def test_category_symmetry_changes_identity_match() -> None:

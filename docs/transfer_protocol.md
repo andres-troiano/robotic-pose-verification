@@ -6,18 +6,20 @@ The transfer comparison evaluates a fixed set of pose verifiers on held-out ROBI
 
 `src/pose_verification/protocol/transfer_specification.json` records the scientific choices: categories, folds, geometry and label contracts, ledger rules, weighting, models, evaluation and uncertainty. Local paths and run metadata are kept outside it. `pose_verification.protocol.specification.validate_specification` checks the file against the installed implementation, and `bind_settings` rejects any override that contradicts it.
 
-The current specification is a draft. Four symmetry procedures remain unresolved:
+The current specification is version 2. The historical draft remains available as `src/pose_verification/protocol/draft_specification.json` and still fails `require_frozen`. Version 2 freezes the four previously unresolved symmetry procedures:
 
-- the rule for replacing the origin with a measured axis offset for discrete symmetries;
-- the shaft-section selection and axis estimator for Chrome screw;
-- the refinement factor for borderline Chrome screw labels;
-- the axis line for the separate 12-fold Gear sensitivity.
+- discrete axis offsets for Eye bolt, and for each candidate Gear direction, are estimated from CAD section extrema without snapping small offsets to the origin;
+- the Chrome screw shaft is the longest stable cylindrical interval of interior Z sections;
+- borderline Chrome screw labels are recomputed on a nested grid of factor 10;
+- the Gear 12-fold sensitivity uses the coordinate axis with the smallest median rotational surface residual, while primary Gear labels remain identity.
 
-`require_frozen` refuses to proceed while these remain open. The specification also lists preflight conditions, such as recording CAD identities and measuring axis lines, that must be met before an outer run.
+A frozen procedure is not a certified geometry instance. `require_frozen` accepts the version 2 specification. Outer execution also requires a matching CAD geometry record bound to archive and member hashes, units, measurement parameters, axis transforms, grid sizes and the specification fingerprint. Synthetic geometry may exercise the evaluator and cannot authorize a run. The nine original preflight conditions remain in force.
+
+The scientific comparison still uses deterministic single-thread CPU float32. Attempts to override the locked device fail.
 
 ## Fold plan
 
-Validate the specification and print the fold plan without reading any data:
+Validate the specification and print the five-fold plan without reading any data:
 
 ```bash
 uv run python -m pose_verification.cli.plan_transfer \
@@ -26,7 +28,7 @@ uv run python -m pose_verification.cli.plan_transfer \
 
 The output contains the five folds and a SHA-256 fingerprint of the canonical specification. Pass `--output PATH` to write the plan to a new file. `--override SETTING=JSON` is accepted only when the value equals the locked setting.
 
-Each fold holds out one of Chrome screw, DIN connector, D-Sub connector, Eye bolt and Gear, and trains from scratch on the other six categories, including Tube fitting and Zigzag. Training sets overlap across folds. An earlier audit examined file coverage, transforms and the proximity of candidate origins to annotations in every category.
+Each fold holds out one of Chrome screw, DIN connector, D-Sub connector, Eye bolt and Gear, and trains from scratch on the other six categories, including Tube fitting and Zigzag. Training sets overlap across folds. An earlier audit examined file coverage, transforms and the proximity of candidate origins to annotations in every category. A later CAD-only preflight measured Eye bolt, Chrome screw and Gear meshes from the pinned archive. Reserved images, annotations, proposals and labels were not opened.
 
 ## Execution and evaluation
 
@@ -34,4 +36,4 @@ Each fold holds out one of Chrome screw, DIN connector, D-Sub connector, Eye bol
 
 `pose_verification.evaluation.transfer.evaluate_sealed_transfer` loads target labels only after all five folds are sealed under the same specification fingerprint. The primary metric is the weighted candidate Brier score of geometric support minus the signed spatial verifier, averaged equally over the five targets. The operational comparison is selective risk at 80% weighted view coverage. Uncertainty uses a paired scene bootstrap with fixed predictions.
 
-No outer run has been performed.
+No outer run has been performed. Version 2 does not implement the M3 runner, reserved-category reconstruction or transfer labels.

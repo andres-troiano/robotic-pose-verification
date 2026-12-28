@@ -1,7 +1,7 @@
 {
   "schema": "transfer_comparison",
-  "version": 1,
-  "status": "draft",
+  "version": 2,
+  "status": "frozen",
   "purpose": "fixed comparison of pose verifiers on held-out part categories",
   "data": {
     "dataset": "ROBI",
@@ -314,7 +314,12 @@
     "reconstruction_diagnostics": "lean"
   },
   "symmetry": {
-    "rotation": "rotation_about_axis with translation c - R c",
+    "procedure_id": "reserved_symmetry_measurement",
+    "units": "millimetres",
+    "precision": "float64",
+    "rotation": "rotation_about_axis with translation c - R c; identity is exact",
+    "composition": "compose the object-frame symmetry with the annotation on the right",
+    "tube_fitting_transform_fingerprint": "98bab81a00105626e99a00a048b81523840d211bddfa3f4378d2aa8cade861df",
     "conventions": {
       "identity": {
         "order": 1
@@ -330,7 +335,8 @@
           0.0,
           0.0,
           0.0
-        ]
+        ],
+        "development_fingerprint": "98bab81a00105626e99a00a048b81523840d211bddfa3f4378d2aa8cade861df"
       },
       "twofold_local_y": {
         "order": 2,
@@ -339,7 +345,8 @@
           1.0,
           0.0
         ],
-        "point_mm": null
+        "offset_rule": "estimate the transverse axis location from CAD section extrema; do not snap a small offset to the origin",
+        "axis_point": "componentwise median of usable section midpoints, axial coordinate 0"
       },
       "axial_shaft_local_z": {
         "nominal_direction": [
@@ -347,23 +354,110 @@
           0.0,
           1.0
         ],
-        "axis_fit": "fit the shaft axis from cylindrical CAD sections",
+        "axis_fit": "select a stable cylindrical shaft interval from 99 interior planes perpendicular to local Z and take the componentwise median of the fitted circle centres",
+        "r_max": "maximum perpendicular distance from every CAD vertex to the chosen line, including the head",
         "max_displacement_to_nearest_sample_mm": 0.05,
-        "discretization": "n = axial_sample_count(r_max, 0.05), the smallest n with 2 r_max sin(pi / (2 n)) <= 0.05 mm, where r_max is the largest vertex distance from the fitted axis line",
-        "borderline": "bound < e <= bound + 0.05 mm for any reported tolerance",
-        "refinement": "recompute borderline labels on a finer angular grid"
+        "discretization": "n = axial_sample_count(r_max, 0.05), the smallest n with 2 r_max sin(pi / (2 n)) <= 0.05 mm; sample 2 pi k / n from zero without duplicating the endpoint",
+        "continuous_gap": "for rigid annotations the continuous optimum lies between max(0, e_n - b(n)) and e_n; scale b(n) by max(1, maximum spectral norm of accepted annotation linear parts) without modifying them",
+        "borderline": "check every inclusive cutoff independently; a coarse success is definitive; if t < e_n <= t + bound for any cutoff, refine",
+        "refinement_factor": 10,
+        "refinement": "recompute on the nested 10n grid over all instances, retaining the coarse angles; use the finest evaluated minimum for every cutoff",
+        "unresolved_continuous": "if e_10n remains above a cutoff within the refined bound, keep the inclusive 10n discrete label and flag it as unresolved relative to continuous rotation; do not claim exact continuous labels"
       }
     },
+    "discrete_offset": {
+      "planes": 99,
+      "schedule": "interior planes at j/100 of the axial extent, j=1,...,99",
+      "section_centre": "for each usable nondegenerate section, midpoint of min and max in each transverse coordinate over all section segments",
+      "aggregate": "componentwise median across usable sections; not an average of mesh vertices",
+      "axial_coordinate_mm": 0.0,
+      "snap_small_offsets_to_origin": false,
+      "diagnostics": [
+        "section count",
+        "spread",
+        "axial trend",
+        "displacement from the origin",
+        "residual RMS"
+      ]
+    },
+    "shaft_measurement": {
+      "planes": 99,
+      "contour": "largest-area closed exterior contour per usable plane",
+      "arc_samples": 256,
+      "circle_fit": "deterministic least-squares circle with free centre and radius",
+      "quality": "normalized radial RMS, not the algebraic objective",
+      "reject": "degenerate contours and nonpositive radii",
+      "run_length": 10,
+      "relative_rms_max": 0.02,
+      "radius_relative_max": 0.03,
+      "selection": "longest qualifying contiguous interval; ties break by smaller median radius, then lower median relative RMS, then smaller first plane index",
+      "axis_point": "componentwise median of selected circle centres, with local Z",
+      "tilt": "fit transverse centre versus Z as a diagnostic; do not tilt the axis",
+      "drift_flag_mm": 0.05,
+      "tip_plane_margin": 5,
+      "head_radius_ratio": 1.25,
+      "numerical_status": "project conventions, not claimed sensor accuracy"
+    },
+    "engineering": {
+      "plane_hit": "a vertex on the plane is an intersection; a triangle coplanar with the plane contributes its three edges; a single isolated hit is ignored",
+      "point_merge_atol_mm": 1e-09,
+      "on_plane_atol_mm": 1e-12,
+      "extent_atol_mm": 1e-09,
+      "degenerate_section": "fewer than two unique points or both transverse extents at most 1e-9 mm",
+      "closed_contour": "chain segments by endpoint proximity; reject open chains, fewer than 8 vertices, nonpositive perimeter or area at most 1e-12 mm^2",
+      "circle_initialization": "Kasa algebraic fit followed by 12 Gauss-Newton radial steps",
+      "median": "numpy.median; an even count averages the two central values",
+      "unusable_plane_breaks_run": true,
+      "surface_rng": "numpy.random.Generator(numpy.random.PCG64(seed))",
+      "surface_sample": "area-uniform triangle sampling with the folded-square barycentric map",
+      "symmetric_surface_distance": "median of the concatenated forward and backward point-to-triangle distances",
+      "axis_tie_atol_mm": 1e-09,
+      "plausible_runner_up_mm": 0.05,
+      "eye_bolt_surface_median_review_mm": 0.25,
+      "gear_angles_deg": [
+        30.0,
+        60.0,
+        90.0,
+        120.0,
+        150.0,
+        180.0,
+        210.0,
+        240.0,
+        270.0,
+        300.0,
+        330.0
+      ],
+      "pruning": "optional exact angular-block pruning lower-bounds a candidate by the representative displacement minus the maximum point motion, clamped at zero, with a 1e-9 mm floating-point margin; prune only when the bound cannot improve the incumbent",
+      "hull_shortcut": "a convex-hull shortcut may be used only after matching the full mesh on a sample; the full-vertex calculation remains the reference"
+    },
     "axis_validation": {
-      "sections": "section_centres with 5 sections between 15% and 85% of the axis extent",
-      "surface_sample": 512,
-      "surface_check": "forward and backward point-to-mesh distances after one symmetry step",
-      "requirement": "verify the axis line and its offset against the recorded CAD version before labels are frozen"
+      "sample_count": 4096,
+      "primary_seed": 20261228,
+      "check_seed": 20261229,
+      "surface_check": "deterministic area-uniform samples and bidirectional point-to-triangle distances; reuse the same points across candidate axes",
+      "requirement": "verify the axis line and its offset against the recorded CAD version before labels are frozen; a frozen procedure is distinct from a certified geometry instance",
+      "legacy_development_sample": 512
     },
     "gear_sensitivity": {
       "label": "gear_twelvefold_10pct",
       "order": 12,
-      "use": "separate fixed-score ranking diagnostic on Gear only"
+      "primary_symmetry": "identity for all primary labels and training",
+      "use": "separate fixed-score ranking diagnostic on Gear only",
+      "axis_rule": "compare local X, Y and Z lines with measured offsets; score the eleven nonidentity multiples of 30 degrees; minimize the median over angles of the symmetric median surface distance",
+      "review": "require geometry review on a tie, unstable axis or multiple plausible axes",
+      "interpretation": "intentionally approximate Gear symmetry sensitivity; never evidence of exact C12 symmetry; preserve the known asymmetric feature"
+    },
+    "geometry_certification": {
+      "schema": "geometry_instance_certification",
+      "binds": [
+        "CAD hashes",
+        "units",
+        "measurement parameters",
+        "axis transforms",
+        "grid sizes",
+        "specification fingerprint"
+      ],
+      "synthetic_evidence": "may exercise the evaluator and cannot authorize an outer run"
     }
   },
   "labels": {
@@ -852,22 +946,5 @@
       "detail": "Provide one read-only signed cache by full key with bounded-memory batch loading."
     }
   ],
-  "unresolved_choices": [
-    {
-      "choice": "discrete_axis_offset_rule",
-      "detail": "The criterion that decides when a measured axis offset replaces the origin for discrete symmetries is not fixed."
-    },
-    {
-      "choice": "screw_shaft_axis_fit",
-      "detail": "The selection of cylindrical shaft sections and the axis estimator for Chrome screw are not fixed."
-    },
-    {
-      "choice": "screw_refinement_grid",
-      "detail": "The refinement factor of the finer angular grid for borderline Chrome screw labels is not fixed."
-    },
-    {
-      "choice": "gear_twelvefold_axis",
-      "detail": "The axis line for the separate 12-fold Gear sensitivity is not fixed."
-    }
-  ]
+  "unresolved_choices": []
 }

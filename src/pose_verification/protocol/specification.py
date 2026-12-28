@@ -21,6 +21,26 @@ from pose_verification.evaluation.evidence_cache import CODE_CONVENTION
 from pose_verification.evaluation.labels import TOLERANCES
 from pose_verification.evaluation.probabilities import PROBABILITY_BIN_EDGES
 from pose_verification.evaluation.support import AGREEMENT_BAND_MM
+from pose_verification.geometry.conventions import (
+    AXIAL_DISPLACEMENT_BOUND_MM as LOCKED_AXIAL_BOUND_MM,
+    EYE_BOLT_SURFACE_MEDIAN_REVIEW_MM,
+    INTERIOR_PLANE_COUNT,
+    PROCEDURE_ID,
+    SCREW_REFINEMENT_FACTOR,
+    SHAFT_ARC_SAMPLES,
+    SHAFT_DRIFT_FLAG_MM,
+    SHAFT_HEAD_RADIUS_RATIO,
+    SHAFT_MIN_RUN,
+    SHAFT_RADIUS_RELATIVE_MAX,
+    SHAFT_RELATIVE_RMS_MAX,
+    SHAFT_TIP_PLANE_MARGIN,
+    SURFACE_CHECK_SEED,
+    SURFACE_PLAUSIBLE_SEPARATION_MM,
+    SURFACE_SAMPLE_COUNT,
+    SURFACE_SAMPLE_SEED,
+    SURFACE_TIE_ATOL_MM,
+    TUBE_FITTING_TRANSFORM_FINGERPRINT,
+)
 from pose_verification.geometry.surface import SAMPLE_COUNT
 from pose_verification.geometry.transforms import (
     CAMERA_POLICY_GRAM,
@@ -48,8 +68,11 @@ from pose_verification.models.spatial_maps import PREPROCESSING_CONTRACT, prepro
 from pose_verification.rendering.depth import NEAR_Z_MM
 
 SCHEMA = "transfer_comparison"
-VERSION = 1
+VERSION = 2
 SPECIFICATION_FILE = "transfer_specification.json"
+DRAFT_SPECIFICATION_FILE = "draft_specification.json"
+DRAFT_FINGERPRINT = "a8559f7ed3eb59534e77ba990bda4de2d6bbd13e530817adf9e64c9be56e0ac6"
+DRAFT_VERSION = 1
 
 DEVELOPMENT_CATEGORIES = ("tube_fitting", "zigzag")
 TRANSFER_TARGETS = ("chrome_screw", "din_connector", "d_sub_connector", "eye_bolt", "gear")
@@ -70,7 +93,7 @@ CURVE_POINTS = 20
 BOOTSTRAP_REPLICATES = 5000
 BOOTSTRAP_SEED = 20261228
 BOOTSTRAP_LEVEL = 0.95
-AXIAL_DISPLACEMENT_BOUND_MM = 0.05
+AXIAL_DISPLACEMENT_BOUND_MM = LOCKED_AXIAL_BOUND_MM
 SPATIAL_PARAMETERS = 24_817
 
 # Quartile edges of development evidence fractions under equal category mass.
@@ -201,34 +224,181 @@ def _geometry() -> dict[str, object]:
 
 def _symmetry() -> dict[str, object]:
     return {
-        "rotation": "rotation_about_axis with translation c - R c",
+        "procedure_id": PROCEDURE_ID,
+        "units": "millimetres",
+        "precision": "float64",
+        "rotation": "rotation_about_axis with translation c - R c; identity is exact",
+        "composition": "compose the object-frame symmetry with the annotation on the right",
+        "tube_fitting_transform_fingerprint": TUBE_FITTING_TRANSFORM_FINGERPRINT,
         "conventions": {
             "identity": {"order": 1},
-            "sixfold_local_y": {"order": 6, "direction": [0.0, 1.0, 0.0], "point_mm": [0.0, 0.0, 0.0]},
-            "twofold_local_y": {"order": 2, "direction": [0.0, 1.0, 0.0], "point_mm": None},
+            "sixfold_local_y": {
+                "order": 6,
+                "direction": [0.0, 1.0, 0.0],
+                "point_mm": [0.0, 0.0, 0.0],
+                "development_fingerprint": TUBE_FITTING_TRANSFORM_FINGERPRINT,
+            },
+            "twofold_local_y": {
+                "order": 2,
+                "direction": [0.0, 1.0, 0.0],
+                "offset_rule": (
+                    "estimate the transverse axis location from CAD section extrema; "
+                    "do not snap a small offset to the origin"
+                ),
+                "axis_point": "componentwise median of usable section midpoints, axial coordinate 0",
+            },
             "axial_shaft_local_z": {
                 "nominal_direction": [0.0, 0.0, 1.0],
-                "axis_fit": "fit the shaft axis from cylindrical CAD sections",
+                "axis_fit": (
+                    "select a stable cylindrical shaft interval from 99 interior planes "
+                    "perpendicular to local Z and take the componentwise median of the "
+                    "fitted circle centres"
+                ),
+                "r_max": "maximum perpendicular distance from every CAD vertex to the chosen line, including the head",
                 "max_displacement_to_nearest_sample_mm": AXIAL_DISPLACEMENT_BOUND_MM,
                 "discretization": (
                     "n = axial_sample_count(r_max, 0.05), the smallest n with "
-                    "2 r_max sin(pi / (2 n)) <= 0.05 mm, where r_max is the largest "
-                    "vertex distance from the fitted axis line"
+                    "2 r_max sin(pi / (2 n)) <= 0.05 mm; sample 2 pi k / n from zero "
+                    "without duplicating the endpoint"
                 ),
-                "borderline": "bound < e <= bound + 0.05 mm for any reported tolerance",
-                "refinement": "recompute borderline labels on a finer angular grid",
+                "continuous_gap": (
+                    "for rigid annotations the continuous optimum lies between "
+                    "max(0, e_n - b(n)) and e_n; scale b(n) by max(1, maximum spectral "
+                    "norm of accepted annotation linear parts) without modifying them"
+                ),
+                "borderline": (
+                    "check every inclusive cutoff independently; a coarse success is "
+                    "definitive; if t < e_n <= t + bound for any cutoff, refine"
+                ),
+                "refinement_factor": SCREW_REFINEMENT_FACTOR,
+                "refinement": (
+                    "recompute on the nested 10n grid over all instances, retaining the "
+                    "coarse angles; use the finest evaluated minimum for every cutoff"
+                ),
+                "unresolved_continuous": (
+                    "if e_10n remains above a cutoff within the refined bound, keep the "
+                    "inclusive 10n discrete label and flag it as unresolved relative to "
+                    "continuous rotation; do not claim exact continuous labels"
+                ),
             },
         },
+        "discrete_offset": {
+            "planes": INTERIOR_PLANE_COUNT,
+            "schedule": "interior planes at j/100 of the axial extent, j=1,...,99",
+            "section_centre": (
+                "for each usable nondegenerate section, midpoint of min and max in each "
+                "transverse coordinate over all section segments"
+            ),
+            "aggregate": "componentwise median across usable sections; not an average of mesh vertices",
+            "axial_coordinate_mm": 0.0,
+            "snap_small_offsets_to_origin": False,
+            "diagnostics": [
+                "section count",
+                "spread",
+                "axial trend",
+                "displacement from the origin",
+                "residual RMS",
+            ],
+        },
+        "shaft_measurement": {
+            "planes": INTERIOR_PLANE_COUNT,
+            "contour": "largest-area closed exterior contour per usable plane",
+            "arc_samples": SHAFT_ARC_SAMPLES,
+            "circle_fit": "deterministic least-squares circle with free centre and radius",
+            "quality": "normalized radial RMS, not the algebraic objective",
+            "reject": "degenerate contours and nonpositive radii",
+            "run_length": SHAFT_MIN_RUN,
+            "relative_rms_max": SHAFT_RELATIVE_RMS_MAX,
+            "radius_relative_max": SHAFT_RADIUS_RELATIVE_MAX,
+            "selection": (
+                "longest qualifying contiguous interval; ties break by smaller median "
+                "radius, then lower median relative RMS, then smaller first plane index"
+            ),
+            "axis_point": "componentwise median of selected circle centres, with local Z",
+            "tilt": "fit transverse centre versus Z as a diagnostic; do not tilt the axis",
+            "drift_flag_mm": SHAFT_DRIFT_FLAG_MM,
+            "tip_plane_margin": SHAFT_TIP_PLANE_MARGIN,
+            "head_radius_ratio": SHAFT_HEAD_RADIUS_RATIO,
+            "numerical_status": "project conventions, not claimed sensor accuracy",
+        },
+        "engineering": {
+            "plane_hit": (
+                "a vertex on the plane is an intersection; a triangle coplanar with the "
+                "plane contributes its three edges; a single isolated hit is ignored"
+            ),
+            "point_merge_atol_mm": 1e-9,
+            "on_plane_atol_mm": 1e-12,
+            "extent_atol_mm": 1e-9,
+            "degenerate_section": "fewer than two unique points or both transverse extents at most 1e-9 mm",
+            "closed_contour": (
+                "chain segments by endpoint proximity; reject open chains, fewer than 8 "
+                "vertices, nonpositive perimeter or area at most 1e-12 mm^2"
+            ),
+            "circle_initialization": "Kasa algebraic fit followed by 12 Gauss-Newton radial steps",
+            "median": "numpy.median; an even count averages the two central values",
+            "unusable_plane_breaks_run": True,
+            "surface_rng": "numpy.random.Generator(numpy.random.PCG64(seed))",
+            "surface_sample": "area-uniform triangle sampling with the folded-square barycentric map",
+            "symmetric_surface_distance": (
+                "median of the concatenated forward and backward point-to-triangle distances"
+            ),
+            "axis_tie_atol_mm": SURFACE_TIE_ATOL_MM,
+            "plausible_runner_up_mm": SURFACE_PLAUSIBLE_SEPARATION_MM,
+            "eye_bolt_surface_median_review_mm": EYE_BOLT_SURFACE_MEDIAN_REVIEW_MM,
+            "gear_angles_deg": [30.0 * k for k in range(1, 12)],
+            "pruning": (
+                "optional exact angular-block pruning lower-bounds a candidate by the "
+                "representative displacement minus the maximum point motion, clamped at "
+                "zero, with a 1e-9 mm floating-point margin; prune only when the bound "
+                "cannot improve the incumbent"
+            ),
+            "hull_shortcut": (
+                "a convex-hull shortcut may be used only after matching the full mesh on "
+                "a sample; the full-vertex calculation remains the reference"
+            ),
+        },
         "axis_validation": {
-            "sections": "section_centres with 5 sections between 15% and 85% of the axis extent",
-            "surface_sample": SAMPLE_COUNT,
-            "surface_check": "forward and backward point-to-mesh distances after one symmetry step",
-            "requirement": "verify the axis line and its offset against the recorded CAD version before labels are frozen",
+            "sample_count": SURFACE_SAMPLE_COUNT,
+            "primary_seed": SURFACE_SAMPLE_SEED,
+            "check_seed": SURFACE_CHECK_SEED,
+            "surface_check": (
+                "deterministic area-uniform samples and bidirectional point-to-triangle "
+                "distances; reuse the same points across candidate axes"
+            ),
+            "requirement": (
+                "verify the axis line and its offset against the recorded CAD version "
+                "before labels are frozen; a frozen procedure is distinct from a "
+                "certified geometry instance"
+            ),
+            "legacy_development_sample": SAMPLE_COUNT,
         },
         "gear_sensitivity": {
             "label": GEAR_SENSITIVITY_LABEL,
             "order": 12,
+            "primary_symmetry": "identity for all primary labels and training",
             "use": "separate fixed-score ranking diagnostic on Gear only",
+            "axis_rule": (
+                "compare local X, Y and Z lines with measured offsets; score the eleven "
+                "nonidentity multiples of 30 degrees; minimize the median over angles of "
+                "the symmetric median surface distance"
+            ),
+            "review": "require geometry review on a tie, unstable axis or multiple plausible axes",
+            "interpretation": (
+                "intentionally approximate Gear symmetry sensitivity; never evidence of "
+                "exact C12 symmetry; preserve the known asymmetric feature"
+            ),
+        },
+        "geometry_certification": {
+            "schema": "geometry_instance_certification",
+            "binds": [
+                "CAD hashes",
+                "units",
+                "measurement parameters",
+                "axis transforms",
+                "grid sizes",
+                "specification fingerprint",
+            ],
+            "synthetic_evidence": "may exercise the evaluator and cannot authorize an outer run",
         },
     }
 
@@ -477,24 +647,7 @@ def _execution() -> dict[str, object]:
 
 
 def _unresolved() -> list[dict[str, str]]:
-    return [
-        {
-            "choice": "discrete_axis_offset_rule",
-            "detail": "The criterion that decides when a measured axis offset replaces the origin for discrete symmetries is not fixed.",
-        },
-        {
-            "choice": "screw_shaft_axis_fit",
-            "detail": "The selection of cylindrical shaft sections and the axis estimator for Chrome screw are not fixed.",
-        },
-        {
-            "choice": "screw_refinement_grid",
-            "detail": "The refinement factor of the finer angular grid for borderline Chrome screw labels is not fixed.",
-        },
-        {
-            "choice": "gear_twelvefold_axis",
-            "detail": "The axis line for the separate 12-fold Gear sensitivity is not fixed.",
-        },
-    ]
+    return []
 
 
 def _preflight() -> list[dict[str, str]]:
@@ -610,6 +763,18 @@ def packaged_specification() -> dict[str, object]:
     return validate_specification(json.loads(text))
 
 
+def packaged_draft_specification() -> dict[str, object]:
+    text = resources.files("pose_verification.protocol").joinpath(DRAFT_SPECIFICATION_FILE).read_text(
+        encoding="utf-8"
+    )
+    payload = json.loads(text)
+    if fingerprint(payload) != DRAFT_FINGERPRINT:
+        raise ValueError("historical draft specification fingerprint mismatch")
+    if payload.get("schema") != SCHEMA or payload.get("version") != DRAFT_VERSION:
+        raise ValueError("historical draft specification identity mismatch")
+    return copy.deepcopy(payload)
+
+
 def lookup(specification: Mapping[str, object], dotted: str) -> object:
     node: object = specification
     for part in dotted.split("."):
@@ -634,6 +799,12 @@ def bind_settings(
 
 
 def require_frozen(specification: Mapping[str, object]) -> None:
+    if isinstance(specification, Mapping) and specification.get("version") == DRAFT_VERSION:
+        draft = packaged_draft_specification()
+        if fingerprint(specification) != fingerprint(draft):
+            raise ValueError("historical draft specification fingerprint mismatch")
+        names = ", ".join(item["choice"] for item in draft["unresolved_choices"])
+        raise ValueError(f"transfer specification is a draft with unresolved choices: {names}")
     validated = validate_specification(specification)
     if validated["status"] != "frozen" or validated["unresolved_choices"]:
         names = ", ".join(item["choice"] for item in validated["unresolved_choices"])

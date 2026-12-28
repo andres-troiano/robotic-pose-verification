@@ -39,8 +39,8 @@ def test_fingerprint_is_independent_of_formatting(tmp_path) -> None:
         (("models", "spatial", "fitting", "epochs"), 13),
         (("evaluation", "operational", "coverage_target"), 0.9),
         (("uncertainty", "seed"), 1),
-        (("version",), 2),
-        (("status",), "frozen"),
+        (("version",), 1),
+        (("status",), "draft"),
     ],
 )
 def test_modified_specification_is_rejected(path, value) -> None:
@@ -73,11 +73,11 @@ def test_contradictory_overrides_fail() -> None:
         bind_settings(spec, {"models.spatial.fitting.momentum": 0.9})
 
 
-def test_draft_status_reflects_unresolved_choices() -> None:
+def test_frozen_status_has_no_unresolved_choices() -> None:
     spec = packaged_specification()
-    assert spec["status"] == "draft"
-    with pytest.raises(ValueError, match="unresolved"):
-        require_frozen(spec)
+    assert spec["status"] == "frozen"
+    assert spec["unresolved_choices"] == []
+    require_frozen(spec)
 
 
 def test_inventory_totals() -> None:
