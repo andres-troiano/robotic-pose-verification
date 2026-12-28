@@ -208,6 +208,10 @@ uv run python -m pose_verification.cli.plan_transfer \
 
 See [docs/transfer_protocol.md](docs/transfer_protocol.md) for its status and scope.
 
+## Batch preprocessing
+
+Signed tensors can also be built in resumable batches from a label-free evidence bundle. See [docs/batch_preprocessing.md](docs/batch_preprocessing.md) for commands, local measurements and the optional remote adapter.
+
 ## Project map
 
 - `src/pose_verification/datasets/` — derived tables and original ROBI scene inputs
@@ -216,9 +220,10 @@ See [docs/transfer_protocol.md](docs/transfer_protocol.md) for its status and sc
 - `src/pose_verification/decisions/` — ranking and abstention
 - `src/pose_verification/evaluation/` — labels, support, displacement and handoff outcomes
 - `src/pose_verification/models/` — development baselines and compact spatial verifiers
+- `src/pose_verification/preprocessing/` — batched, resumable signed-tensor preprocessing
 - `src/pose_verification/protocol/` — transfer specification, folds and sealed outputs
 - `src/pose_verification/cli/` — command-line orchestration
-- `docs/` — protocol documentation
+- `docs/` — protocol and engineering documentation
 - `tests/` — public tests
 - `AGENTS.md` — contributor conventions
 
