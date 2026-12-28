@@ -109,6 +109,35 @@ def test_subprocess_failure_stops_dispatch(workload):
     assert [p.name for p in (run_dir / "attempts").iterdir()] == [failing]
 
 
+def test_bounded_dispatch_keeps_running_and_unscheduled_work_distinct(workload):
+    plan = _plan(workload)
+    assert len(plan["tasks"]) == 4
+    run_dir = workload.root / "bounded"
+    failing = plan["tasks"][0]["task_id"]
+    dispatcher = process_dispatcher(workload.bundle_dir, run_dir, 2, {failing: FAULT_PARTIAL})
+    with pytest.raises(InjectedFault):
+        execute_plan(workload.bundle_dir, run_dir, plan, dispatcher)
+    failed = json.loads(next((run_dir / "runs").glob("*.json")).read_text())
+    assert failed["dispatched"] == [task["task_id"] for task in plan["tasks"]]
+    started = {path.name for path in (run_dir / "attempts").iterdir()}
+    assert failing in started
+    assert started <= {task["task_id"] for task in plan["tasks"]}
+    assert len(started) < len(plan["tasks"])
+    acknowledged = {receipt["task_id"] for receipt in failed["receipts"]}
+    assert failing not in acknowledged
+    assert acknowledged <= started
+    resumed = execute_plan(
+        workload.bundle_dir, run_dir, plan,
+        process_dispatcher(workload.bundle_dir, run_dir, 2), resume=True,
+    )
+    assert resumed["dispatched"] == [
+        task["task_id"] for task in plan["tasks"] if task["task_id"] not in resumed["reused"]
+    ]
+    clean = _run(workload, "clean", plan)
+    assert resumed["content_fingerprint"] == clean["content_fingerprint"]
+    assert list(PartitionedTensors(run_dir)) == workload.bundle["keys"]
+
+
 def test_partial_failure_resumes_to_identical_content(workload):
     plan = _plan(workload)
     clean = _run(workload, "clean", plan)

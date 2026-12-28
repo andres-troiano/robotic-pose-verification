@@ -38,27 +38,37 @@ One worker function serves in-process, local subprocess and remote execution. It
 
 A task may execute more than once. The manifest accepts exactly one result per key. Local failures stop dispatch, and `--resume` continues from validated durable artifacts.
 
+The process dispatcher keeps at most one in-flight task per worker. After a worker fails, already submitted peers may finish, and tasks that were never submitted stay unscheduled. The run log field `dispatched` lists the pending task identifiers handed to the dispatcher at the start of that attempt. It is not a list of tasks that actually started. Receipts record successful returns before a failure.
+
 `PartitionedTensors` is a read-only mapping in the original key order that loads one tensor per access. `assemble` streams the same tensors into the single-file signed cache layout. The existing `load_signed_spatial_cache` reader accepts that layout when the bundle covers the full cohort.
 
 ## Local results
 
-The pilot used 2,347 eligible keys from 112 development views across all 18 scenes of Tube fitting and Zigzag, split into 24 tasks. It ran on an Apple M4 with 16 GB of memory, Python 3.12.12 and NumPy 2.5.5, with one math thread per worker. Each arm ran three times into fresh directories. Values are medians with ranges.
+The pilot used 2,347 eligible keys from 112 development views across all 18 scenes of Tube fitting and Zigzag, split into 24 tasks. It ran on an Apple M4 with 16 GB of memory, Python 3.12.12 and NumPy 2.5.5, with one math thread per worker. The current dispatcher was used. Each arm ran three times into fresh directories after the bundle already existed. Values are medians with ranges. Representative first runs are listed separately.
 
-| Plan | Workers | Total time (s) | Keys/s | Worker peak memory | Tail (s) |
+| Plan | Workers | Total time (s) | Keys/s | Sum of worker peaks | Tail (s) |
 |---|---:|---:|---:|---:|---:|
-| Balanced proposals | 1 | 70.6 (66.0–72.6) | 33 | 0.15 GB | 0 |
-| Balanced proposals | 4 | 19.9 (19.8–20.2) | 118 | 0.62 GB | 0.9 |
-| Equal views | 4 | 20.9 (20.4–21.1) | 112 | 0.60 GB | 2.5 |
+| Balanced proposals | 1 | 72.0 (68.7–72.2) | 33 | 0.16 GB | 0 |
+| Balanced proposals | 4 | 20.0 (19.5–20.6) | 118 | 0.62 GB | 0.6 |
+| Equal views | 4 | 20.7 (20.3–21.0) | 114 | 0.60 GB | 2.7 |
 
-Total time covers setup, worker execution and final validation. Bundle preparation took 8.5 s once and produced 3.6 MB. Each run wrote 154 MB. Setup took about 0.02 s and final validation about 0.16 s. Worker memory is the sum of per-process peaks. Tail is the time between the first and last worker finishing.
+| Representative run | Total time (s) | Bytes written |
+|---|---:|---:|
+| Balanced proposals, 1 worker, first repeat | 68.7 | 154,448,948 |
+| Balanced proposals, 4 workers, first repeat | 20.0 | 154,448,948 |
+| Equal views, 4 workers, first repeat | 21.0 | 154,448,957 |
 
-Four workers were 3.5 times faster than one, a parallel efficiency of 89%. Equal-view tasks ranged from 8 to 207 keys and balanced tasks from 96 to 100. Measured task times followed key counts closely. Balancing shortened the run by about 1 s, or 5%, because the dynamic worker queue absorbed most of the imbalance.
+Total time covers setup, worker execution and final validation. Setup took about 0.02 s and final validation about 0.16 s. Reference comparison took 0.35–0.48 s per run and is excluded from the table. Optional assembly of one balanced four-worker run took 0.31 s. Worker memory above is the sum of per-process peaks. One sampled balanced four-worker run reached 0.69 GB of simultaneous RSS for the coordinator and its workers. Tail is the time between the first and last worker finishing.
 
-Every run matched the frozen reference cache exactly for all 2,347 keys.
+Four workers were 3.6 times faster than one, a parallel efficiency of 90%. Equal-view tasks ranged from 8 to 207 keys and balanced tasks from 96 to 100. Balancing shortened the median run by about 0.7 s.
 
-A deliberate interruption after 48 of 96 tensors in one task left 12 completed tasks. Resuming reused those 12, recomputed the interrupted task and ran the remaining 11. The extra work was the 48 discarded tensors. A lost acknowledgment after a completed task was recovered without recomputation. Both recoveries produced the same content as the clean runs.
+Every run matched the frozen reference cache exactly for all 2,347 keys, in original order. Payload bytes were identical at 153,816,064. The 9-byte size difference is in the partition indexes, not in the tensors.
 
-Four local workers with balanced batches are the preferred local configuration.
+A later cold workflow rebuilt the same 112-view bundle, planned, ran four balanced workers and compared with the reference. Preparation took 9.3 s, planning 0.1 s, the run 19.9 s and comparison 0.5 s, for 29.7 s from start to verified output. That single observation includes process start-up.
+
+One four-worker balanced pass then covered all 1,387 admitted development views. The ledger kept the two empty Zigzag views and the two invalid placeholders. The run wrote 27,580 tensors in 128 tasks of 213–218 keys, took 234.4 s including 0.25 s setup and 2.2 s validation, and matched the frozen cache exactly. Comparison through the partitioned reader took 3.1 s and did not write a second full cache. Bundle preparation for that pass took 98.3 s. Simultaneous RSS during the run peaked at 1.19 GB. The sum of worker peaks was 1.09 GB.
+
+Four local workers with balanced batches remain the preferred local configuration.
 
 ## Reproduce
 
@@ -81,7 +91,7 @@ uv run python -m pose_verification.cli.preprocess_tensors compare \
   --reference-dir artifacts/models/development_spatial/cache
 ```
 
-Use `--strategy equal_views` for the other plan and `--workers 0` for in-process execution. `--interrupt-task N` injects a partial failure, and `--resume` continues an existing run. `assemble --run-dir RUN --cache-dir OUT` writes the single-file layout.
+Use `--strategy equal_views` for the other plan and `--workers 0` for in-process execution. `--interrupt-task N` injects a partial failure, and `--resume` continues an existing run. `assemble --run-dir RUN --cache-dir OUT` writes the single-file layout. `--all-views` prepares the full development cohort.
 
 ## Optional remote execution
 
@@ -91,25 +101,60 @@ The adapter runs the same worker as a Modal Function on a CPU-only Debian slim i
 
 Remote settings are limited to four containers, one task per container, no warm pool, a 300 s task timeout and at most two application retries. Integrity failures are not retried. Modal can still restart work outside that limit after preemption, container crashes and internal platform failures. Unique attempt directories make those restarts safe.
 
-Remote execution has not been performed. The adapter has only been checked offline against a stand-in client.
+Remote execution has not been performed. Offline checks cover the stand-in client, CLI argument binding and a static comparison with the Modal 1.7.1 source. Importing and constructing the real client remains untested here.
 
-### Operator checklist
+### Operator sequence
 
-1. Set a Workspace budget on the Modal Usage & Billing page before any remote action. This is the independent spending guard.
-2. Review `modal-dry-run` output and current prices. Estimates are not billing.
-3. Confirm that the bundle holds only development evidence and that uploading derived ROBI material is acceptable.
-4. Authorize each action explicitly with `--authorize-remote VOLUME:PREFIX`, where `PREFIX` is the first 12 characters of the bundle fingerprint.
-5. Stage the bundle with `modal-stage`.
-6. Run `modal-compatibility` against a local run of the same plan. It requires exact agreement on one container. Stop on any mismatch.
-7. Run `modal-run` with one container, then with four, one after the other and under separate run names.
-8. Compare each exported run with the reference and record observed billing separately.
-9. Delete the Volume with `modal volume delete VOLUME` after the exported results are verified.
+Use the original 2,347-key pilot only. Keep every remote name distinct. Time staging, the compatibility check, each arm and export separately. Do not run this sequence until a Workspace budget is set.
+
+```bash
+BUNDLE=artifacts/preprocessing/development_pilot/bundle
+PLAN=artifacts/preprocessing/development_pilot/plans/balanced_proposals.json
+LOCAL=artifacts/preprocessing/development_pilot/runs/balanced_proposals_w4_r0
+REF=artifacts/models/development_spatial/cache
+VOL=pose-verify-preproc-pilot
+AUTH=${VOL}:25f1d586ea11
+OUT=artifacts/preprocessing/remote_pilot
+
+uv run python -m pose_verification.cli.preprocess_tensors modal-dry-run \
+  --bundle-dir "$BUNDLE" --plan "$PLAN" --containers 4 --seconds-per-key 0.06
+
+# Stop here until the Modal Usage & Billing budget is in place and the dry-run
+# estimate has been reviewed. Estimates are not billing.
+
+uv run --with modal==1.7.1 python -m pose_verification.cli.preprocess_tensors modal-stage \
+  --bundle-dir "$BUNDLE" --volume "$VOL" --authorize-remote "$AUTH"
+
+uv run --with modal==1.7.1 python -m pose_verification.cli.preprocess_tensors modal-compatibility \
+  --bundle-dir "$BUNDLE" --volume "$VOL" --authorize-remote "$AUTH" \
+  --plan "$PLAN" --run-dir "$OUT/compat" --remote-run compat-linux-a \
+  --reference-run "$LOCAL" --task 0
+# Stop if this command exits nonzero or reports exact=false.
+
+uv run --with modal==1.7.1 python -m pose_verification.cli.preprocess_tensors modal-run \
+  --bundle-dir "$BUNDLE" --volume "$VOL" --authorize-remote "$AUTH" \
+  --plan "$PLAN" --run-dir "$OUT/arm-one" --remote-run arm-one-a \
+  --compatibility "$OUT/compat/compatibility.json" --containers 1
+
+uv run python -m pose_verification.cli.preprocess_tensors compare \
+  --run-dir "$OUT/arm-one" --reference-dir "$REF"
+
+uv run --with modal==1.7.1 python -m pose_verification.cli.preprocess_tensors modal-run \
+  --bundle-dir "$BUNDLE" --volume "$VOL" --authorize-remote "$AUTH" \
+  --plan "$PLAN" --run-dir "$OUT/arm-four" --remote-run arm-four-a \
+  --compatibility "$OUT/compat/compatibility.json" --containers 4
+
+uv run python -m pose_verification.cli.preprocess_tensors compare \
+  --run-dir "$OUT/arm-four" --reference-dir "$REF"
+```
+
+`--authorize-remote` must be `VOLUME:` plus the first 12 characters of the bundle fingerprint. `--volume` is the Volume name. `--remote-run` is the Volume prefix under `runs/`. `--run-dir` is the local export directory. `--reference-run` is a completed local run of the same plan. `--compatibility` is the receipt written to the compatibility `--run-dir`. Pass `--environment` on every remote command when the Volume is not in the default environment. Compatibility uses one container. Each full arm needs a fresh `--run-dir` and `--remote-run`; neither may reuse the compatibility directory or the other arm. After both comparisons, record observed worker overlap from each run log, record billing separately, and delete the private Volume with `modal volume delete`.
 
 ## Limitations
 
-- The pilot covers about 8.5% of the development keys on one machine.
-- The three-repeat benchmark arms were measured before dispatch was limited to one queued task per worker. A later four-worker run with the current dispatch took 20.1 s.
-- Input files were likely in the operating system cache after the first run.
+- The three-repeat timings reuse an existing bundle, so they exclude preparation.
+- Input files were likely in the operating system cache after the first rerun.
 - Bundle preparation holds the selected crops in memory.
 - The lazy reader opens a file for each tensor access.
 - Cross-platform equality on Linux is unverified.
+- The real Modal 1.7.1 client was not imported or executed.
