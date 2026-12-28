@@ -14,7 +14,7 @@ A geometrically valid prediction agrees with a reference placement under a defin
 
 ## Implementation status
 
-The package can replay one support-based decision per view from a local derived proposal table, and it can reconstruct original ROBI views from local CAD, ordinary depth, calibration and PPF inputs. New reconstructions admit a PPF transform when it is finite, homogeneous, positively oriented and close to orthogonal in float64. A determinant away from 1 is recorded as a diagnostic flag. The development reconstruction can process every listed Ensenso view of Tube fitting and Zigzag, resume verified shards and cache cropped evidence maps. Historical M1.5 commands keep the strict camera predicate. New experiments, including the first development baselines, name the Gram camera policy explicitly. Constant, isotonic geometric-support and fraction-logistic baselines can be fit on one development category and scored on the other. Paired signed and unsigned convolutional verifiers can be trained on the same split from pooled evidence maps. A frozen version 2 specification describes the five-fold cross-category transfer comparison. Outer execution still requires certified CAD geometry and the remaining preflight gates. One development pair can be replayed and timed without changing that locked CPU recipe.
+The package can replay one support-based decision per view from a local derived proposal table, and it can reconstruct original ROBI views from local CAD, ordinary depth, calibration and PPF inputs. New reconstructions admit a PPF transform when it is finite, homogeneous, positively oriented and close to orthogonal in float64. A determinant away from 1 is recorded as a diagnostic flag. The development reconstruction can process every listed Ensenso view of Tube fitting and Zigzag, resume verified shards and cache cropped evidence maps. Historical M1.5 commands keep the strict camera predicate. New experiments, including the first development baselines, name the Gram camera policy explicitly. Constant, isotonic geometric-support and fraction-logistic baselines can be fit on one development category and scored on the other. Paired signed and unsigned convolutional verifiers can be trained on the same split from pooled evidence maps. A frozen version 3 specification describes the five-fold cross-category transfer comparison. Outer execution still requires certified CAD geometry and the remaining preflight gates. One development pair can be replayed and timed without changing that locked CPU recipe.
 
 ## Setup
 
@@ -209,6 +209,8 @@ uv run python -m pose_verification.cli.plan_transfer \
 ```
 
 See [docs/transfer_protocol.md](docs/transfer_protocol.md) for its status and scope.
+
+A structural preflight can check local ROBI inputs before reconstruction. The development command is documented with the transfer protocol. It does not authorize an outer run.
 
 ## Batch preprocessing
 

@@ -38,4 +38,26 @@ Each fold holds out one of Chrome screw, DIN connector, D-Sub connector, Eye bol
 
 `pose_verification.evaluation.transfer.evaluate_sealed_transfer` loads target labels only after all five folds are sealed under the same specification fingerprint. The primary metric is the weighted candidate Brier score of geometric support minus the signed spatial verifier, averaged equally over the five targets. The operational comparison is selective risk at 80% weighted view coverage. Uncertainty uses a paired scene bootstrap with fixed predictions.
 
+## Structural preflight
+
+A local structural check can validate source identities, listed inventories, frame alignment, shared-arrangement evidence and visibility encoding without reconstructing scenes, scoring proposals or reading outcome tables. It never starts the outer runner and never grants training permission. Outputs are refused if the destination already exists.
+
+Development rehearsal on Tube fitting and Zigzag:
+
+```bash
+uv run python -m pose_verification.cli.preflight_transfer \
+  --specification src/pose_verification/protocol/transfer_specification.json \
+  --geometry-record artifacts/geometry/headed_screw_certification/geometry_certification.json \
+  --cad-identities artifacts/geometry/reserved_cad/transfer_cad_identity.json \
+  --root data/robi \
+  --scope development \
+  --evidence measured \
+  --ledger-dir artifacts/geometry/development_gram_cohort \
+  --output-dir artifacts/geometry/development_preflight_checked
+```
+
+The later reserved structural check uses the same command with `--scope transfer` and a fresh output directory. It requires local reserved scene folders, prediction lists, CAD identities and the certified geometry record. It would read reserved lists, ordinary depth, camera metadata, visibility records, annotations and PPF proposals. It would not train, label, score or reconstruct. That reserved command has not been run.
+
+Synthetic fixtures may exercise the transfer command with `--evidence synthetic`. Development or synthetic evidence cannot be claimed as a real transfer check.
+
 No outer run has been performed. Version 3 does not implement the M3 runner, reserved-category reconstruction or transfer labels.
