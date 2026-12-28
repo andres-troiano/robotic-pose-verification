@@ -290,6 +290,40 @@ def camera_policy_record(policy: str) -> dict[str, object]:
     return record
 
 
+def camera_policy_name(recorded: object, *, default: str | None = None) -> str:
+    """Read a camera policy name from a string or recorded policy object."""
+
+    if recorded is None:
+        if default is None:
+            raise ValueError("camera_policy is required")
+        recorded = default
+    if isinstance(recorded, dict):
+        recorded = recorded.get("name")
+    if recorded not in CAMERA_POLICIES:
+        raise ValueError(f"unknown camera policy: {recorded}")
+    return str(recorded)
+
+
+def require_compatible_camera_policy(
+    recorded: object,
+    requested: str | None,
+    *,
+    default: str | None = None,
+) -> str:
+    """Return the named policy and refuse a silent fallback or mismatch."""
+
+    name = camera_policy_name(recorded, default=default)
+    if requested is None:
+        return name
+    if requested not in CAMERA_POLICIES:
+        raise ValueError(f"unknown camera policy: {requested}")
+    if requested != name:
+        raise ValueError(
+            f"camera policy {requested!r} does not match the recorded policy {name!r}"
+        )
+    return name
+
+
 def _transpose_rigid_inverse(matrix: np.ndarray) -> np.ndarray:
     rotation = matrix[:3, :3]
     translation = matrix[:3, 3]

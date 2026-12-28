@@ -18,7 +18,12 @@ from pose_verification.datasets.robi_inventory import (
 from pose_verification.datasets.robi_scene import load_pose_table, view_list_labels
 from pose_verification.geometry.camera import load_camera_yaml
 from pose_verification.geometry.mesh import load_stl_mm
-from pose_verification.geometry.transforms import PPF_POLICY_ORIENTED
+from pose_verification.geometry.transforms import (
+    CAMERA_POLICIES,
+    CAMERA_POLICY_STRICT,
+    PPF_POLICY_ORIENTED,
+    require_compatible_camera_policy,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -29,7 +34,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-dir", required=True, type=Path)
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument(
+        "--camera-policy",
+        choices=CAMERA_POLICIES,
+        default=None,
+        help="Camera policy used to load diagnostics. Defaults to the run manifest.",
+    )
     args = parser.parse_args(argv)
+    camera_policy = _run_camera_policy(args.run_dir, args.camera_policy)
     if args.output_dir.exists() and any(args.output_dir.iterdir()) and not args.resume:
         print(f"refusing to overwrite {args.output_dir}", file=sys.stderr)
         return 1
@@ -108,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
                 view=view.view,
                 diagnostics="full",
                 ppf_policy=PPF_POLICY_ORIENTED,
+                camera_policy=camera_policy,
                 mesh=meshes[view.spec.cad_name],
                 intrinsics=intrinsics,
                 annotations_world=annotation_cache[scene_key],
@@ -130,6 +143,7 @@ def main(argv: list[str] | None = None) -> int:
 
     payload = {
         "n_views": len(ordered_keys),
+        "camera_policy": camera_policy,
         "runtime_s": time.perf_counter() - started,
         "reports": reports,
         "mismatches": mismatches,
@@ -175,6 +189,19 @@ def _compare_diagnostic_outputs(key, result, lean: Path, mismatches: list) -> di
         "empty_predictions": result["manifest"]["empty_predictions"],
         "runtime_s": result["runtime_s"],
     }
+
+
+def _run_camera_policy(run_dir: Path, requested: str | None) -> str:
+    manifest_path = run_dir / "run_manifest.json"
+    recorded = None
+    if manifest_path.is_file():
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        recorded = payload.get("camera_policy")
+    return require_compatible_camera_policy(
+        recorded,
+        requested,
+        default=CAMERA_POLICY_STRICT,
+    )
 
 
 def _flagged_views(run_dir: Path) -> list[str]:

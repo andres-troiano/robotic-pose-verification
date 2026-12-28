@@ -93,6 +93,26 @@ def development_view_inventory() -> list[ViewSpec]:
     return views
 
 
+def parse_view_key(view_key: str) -> ViewSpec:
+    """Parse a complete development view key."""
+
+    parts = view_key.split("|")
+    if len(parts) != 5:
+        raise ValueError(f"view key must have five fields: {view_key}")
+    category, scene, sensor, generator, view = parts
+    if category not in CATEGORIES:
+        raise ValueError(f"unsupported category in view key: {view_key}")
+    if not scene.isdigit() or not view.isdigit():
+        raise ValueError(f"scene and view must be integers: {view_key}")
+    return ViewSpec(
+        category=category,
+        scene=int(scene),
+        sensor=sensor,
+        generator=generator,
+        view=int(view),
+    )
+
+
 def parse_listed_view_ids(path: Path) -> list[int]:
     """Read source view identifiers from a scene list, independent of predictions."""
 

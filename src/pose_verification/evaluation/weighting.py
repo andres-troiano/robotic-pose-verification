@@ -63,6 +63,61 @@ def hierarchical_candidate_mean(
     return summary
 
 
+def hierarchical_view_weights(
+    view_keys: Sequence[str],
+    view_category: Mapping[str, str],
+    view_scene: Mapping[str, int],
+) -> dict[str, float]:
+    """Equal category, then scene, then view weights that sum to one."""
+
+    grouped: dict[str, dict[int, list[str]]] = defaultdict(lambda: defaultdict(list))
+    for view_key in view_keys:
+        grouped[view_category[view_key]][view_scene[view_key]].append(view_key)
+    if not grouped:
+        return {}
+    category_share = 1.0 / len(grouped)
+    weights: dict[str, float] = {}
+    for scenes in grouped.values():
+        scene_share = category_share / len(scenes)
+        for members in scenes.values():
+            view_share = scene_share / len(members)
+            for view_key in members:
+                weights[view_key] = view_share
+    return weights
+
+
+def hierarchical_candidate_weights(
+    candidate_views: Sequence[tuple[str, str]],
+    view_category: Mapping[str, str],
+    view_scene: Mapping[str, int],
+) -> dict[str, float]:
+    """Equal category, scene, nonempty view, then candidate weights that sum to one."""
+
+    by_view: dict[str, list[str]] = defaultdict(list)
+    for candidate_key, view_key in candidate_views:
+        by_view[view_key].append(candidate_key)
+    view_weights = hierarchical_view_weights(
+        list(by_view),
+        {view_key: view_category[view_key] for view_key in by_view},
+        {view_key: view_scene[view_key] for view_key in by_view},
+    )
+    weights: dict[str, float] = {}
+    for view_key, members in by_view.items():
+        share = view_weights[view_key] / len(members)
+        for candidate_key in members:
+            weights[candidate_key] = share
+    return weights
+
+
+def rescale_weights_to_mean_one(weights: Mapping[str, float]) -> dict[str, float]:
+    if not weights:
+        return {}
+    mean = sum(weights.values()) / len(weights)
+    if mean <= 0.0:
+        raise ValueError("weights must have a positive mean")
+    return {key: value / mean for key, value in weights.items()}
+
+
 def binary_rate(flags: Iterable[bool]) -> float | None:
     items = [1.0 if flag else 0.0 for flag in flags]
     if not items:

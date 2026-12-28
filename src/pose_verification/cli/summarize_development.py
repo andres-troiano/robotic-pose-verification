@@ -33,6 +33,7 @@ from pose_verification.geometry.transforms import (
     CAMERA_POLICY_STRICT,
     PPF_POLICY_ORIENTED,
     object_to_camera,
+    require_compatible_camera_policy,
 )
 from pose_verification.rendering.depth import render_depth
 
@@ -66,17 +67,16 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _camera_policy(run_dir: Path, requested: str | None) -> str:
-    if requested is not None:
-        return requested
     manifest_path = run_dir / "run_manifest.json"
+    recorded = None
     if manifest_path.is_file():
         payload = json.loads(manifest_path.read_text(encoding="utf-8"))
         recorded = payload.get("camera_policy")
-        if isinstance(recorded, dict) and recorded.get("name") in CAMERA_POLICIES:
-            return str(recorded["name"])
-        if recorded in CAMERA_POLICIES:
-            return str(recorded)
-    return CAMERA_POLICY_STRICT
+    return require_compatible_camera_policy(
+        recorded,
+        requested,
+        default=CAMERA_POLICY_STRICT,
+    )
 
 
 def _reconcile_cache(

@@ -14,7 +14,7 @@ A geometrically valid prediction agrees with a reference placement under a defin
 
 ## Implementation status
 
-The package can replay one support-based decision per view from a local derived proposal table, and it can reconstruct original ROBI views from local CAD, ordinary depth, calibration and PPF inputs. New reconstructions admit a PPF transform when it is finite, homogeneous, positively oriented and close to orthogonal in float64. A determinant away from 1 is recorded as a diagnostic flag. The development reconstruction can process every listed Ensenso view of Tube fitting and Zigzag, resume verified shards and cache cropped evidence maps. A listed view whose camera pose fails the strict rigid-transform check is excluded and recorded. Model fitting and calibrated scoring are not implemented yet.
+The package can replay one support-based decision per view from a local derived proposal table, and it can reconstruct original ROBI views from local CAD, ordinary depth, calibration and PPF inputs. New reconstructions admit a PPF transform when it is finite, homogeneous, positively oriented and close to orthogonal in float64. A determinant away from 1 is recorded as a diagnostic flag. The development reconstruction can process every listed Ensenso view of Tube fitting and Zigzag, resume verified shards and cache cropped evidence maps. Historical M1.5 commands keep the strict camera predicate. New experiments, including the first development baselines, name the Gram camera policy explicitly. Constant, isotonic geometric-support and fraction-logistic baselines can be fit on one development category and scored on the other. CNN training is not implemented.
 
 ## Setup
 
@@ -127,7 +127,7 @@ uv run python -m pose_verification.cli.reconstruct_development \
   --resume
 ```
 
-Camera and annotation checks keep the historical strict predicate. A view whose camera pose fails that check is written as an exclusion and omitted from the scored ledgers. Tolerances are not relaxed and matrices are not repaired.
+Historical reconstruction keeps the strict camera predicate. A view whose camera pose fails the named check is written as an exclusion and omitted from the scored ledgers. Tolerances are not relaxed and matrices are not repaired. Pass `--camera-policy gram` for the camera rule used by new experiments.
 
 Full alignment diagnostics and aggregation are separate:
 
@@ -144,6 +144,44 @@ uv run python -m pose_verification.cli.summarize_development \
   --output artifacts/geometry/development/summary.json
 ```
 
+## Gram development cohort
+
+New experiments use the Gram camera policy. A clean reconstruction from local ROBI files is:
+
+```bash
+uv run python -m pose_verification.cli.acquire_development --root data/robi --mode local
+
+uv run python -m pose_verification.cli.reconstruct_development \
+  --root data/robi \
+  --output-dir artifacts/geometry/development_gram \
+  --camera-policy gram
+```
+
+The reviewed development cohort can also reuse verified historical shards for cameras that pass both the strict and Gram checks, plus the separately scored Gram-only views:
+
+```bash
+uv run python -m pose_verification.cli.assemble_development \
+  --root data/robi \
+  --camera-policy gram \
+  --source-dir artifacts/geometry/development \
+  --source-dir artifacts/geometry/development_camera_gram_new_views \
+  --output-dir artifacts/geometry/development_gram_cohort
+```
+
+The assembler resolves native evidence maps by full candidate key. Historical completion markers are reused only when the camera also passes the strict check, and they are not rewritten as Gram markers. Combined CSV tables alone are not treated as proof that a map exists.
+
+## Development baselines
+
+Lock and run the two development transfer directions from the assembled cohort:
+
+```bash
+uv run python -m pose_verification.cli.run_development_baselines \
+  --cohort-dir artifacts/geometry/development_gram_cohort \
+  --camera-policy gram \
+  --output-dir artifacts/models/development_baselines
+```
+
+The command writes the locked comparison before fitting, trains on all scenes of one development category, freezes predictions and handoff decisions, and only then joins target labels. Constant prevalence, isotonic geometric support and L2 fraction-logistic models are exploratory on Tube fitting and Zigzag. The other five categories are not opened.
 
 ## Project map
 
@@ -152,6 +190,7 @@ uv run python -m pose_verification.cli.summarize_development \
 - `src/pose_verification/rendering/` — CPU depth rendering
 - `src/pose_verification/decisions/` — ranking and abstention
 - `src/pose_verification/evaluation/` — labels, support, displacement and handoff outcomes
+- `src/pose_verification/models/` — development baselines over measured evidence fractions
 - `src/pose_verification/cli/` — command-line orchestration
 - `tests/` — public tests
 - `AGENTS.md` — contributor conventions
