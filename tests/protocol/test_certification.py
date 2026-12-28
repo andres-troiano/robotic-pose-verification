@@ -4,6 +4,7 @@ import pytest
 
 from pose_verification.protocol.certification import (
     require_certified_geometry,
+    require_previous_certified_geometry,
     synthetic_certification,
     validate_geometry_certification,
 )
@@ -11,6 +12,7 @@ from pose_verification.protocol.specification import (
     bind_settings,
     fingerprint,
     packaged_draft_specification,
+    packaged_previous_specification,
     packaged_specification,
     require_frozen,
 )
@@ -44,6 +46,21 @@ def test_v1_draft_still_fails_require_frozen() -> None:
     assert draft["status"] == "draft"
     with pytest.raises(ValueError, match="unresolved"):
         require_frozen(draft)
+
+
+def test_previous_failed_geometry_still_fails_its_own_gate() -> None:
+    previous = packaged_previous_specification()
+    record = _cad_record(previous)
+    record["certified"] = False
+    with pytest.raises(ValueError, match="not certified"):
+        require_previous_certified_geometry(record, record["cad"])
+    current = packaged_specification()
+    with pytest.raises(ValueError, match="historical previous"):
+        require_certified_geometry(previous, record, record["cad"])
+    stale = _cad_record(current)
+    stale["specification_fingerprint"] = fingerprint(previous)
+    with pytest.raises(ValueError, match="different specification"):
+        validate_geometry_certification(stale, current, stale["cad"])
 
 
 def test_frozen_specification_still_needs_matching_geometry() -> None:

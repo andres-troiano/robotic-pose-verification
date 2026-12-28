@@ -1,6 +1,6 @@
 {
   "schema": "transfer_comparison",
-  "version": 2,
+  "version": 3,
   "status": "frozen",
   "purpose": "fixed comparison of pose verifiers on held-out part categories",
   "data": {
@@ -396,6 +396,25 @@
       "drift_flag_mm": 0.05,
       "tip_plane_margin": 5,
       "head_radius_ratio": 1.25,
+      "headed_terminal_resolution": {
+        "scope": "headed Chrome screw category only; not a general classifier for mechanical parts",
+        "axis_estimator": "retain the full-profile shaft axis; the interior fit is corroboration only",
+        "applies_when": "the original full-profile winner fails only the terminal-margin check, touches exactly one terminal band, and passes every other version 2 requirement",
+        "reject": [
+          "a cylinder spanning both terminal bands",
+          "a short tip whose interior intersection is shorter than the minimum run",
+          "a tilted interval that fails the drift gate",
+          "unresolved head or shaft ambiguity"
+        ],
+        "head_evidence": "a separate qualifying maximal full-profile run, wholly disjoint from the shaft, reaching the opposite terminal band, meeting the existing cylinder quality and length conditions",
+        "head_radius": "the lower edge of the head 3 percent median-radius band must exceed the upper edge of the shaft 3 percent band",
+        "head_uniqueness": "the head must be the unique unambiguous larger physical feature; overlapping windows of the same feature are collapsed deterministically; a subwindow of the shaft is never counted as a head",
+        "review": "flag competing plausible features or unresolved coaxiality; record the separation between the head and shaft centres; the head does not replace the shaft estimator",
+        "coaxiality_flag_mm": 0.05,
+        "interior_corroboration": "enumerate eligible windows over the original interior planes 6-94, recompute every eligibility test including interval median, head and drift checks; the unique interior winner must be the interior intersection of the original shaft and pass those checks",
+        "axis_and_grid_match": "the full-profile and interior fits must reproduce the same axis and grids under the existing deterministic numerical conventions, including the locked 1e-9 mm point tolerance; any discrepancy withholds automatic certification",
+        "record": "store the original terminal-margin flag and all supporting checks so the decision can be recomputed; bind the record to the specification fingerprint and CAD identity"
+      },
       "numerical_status": "project conventions, not claimed sensor accuracy"
     },
     "engineering": {

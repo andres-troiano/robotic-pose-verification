@@ -114,6 +114,49 @@ def stacked_screw_mesh(
     return _merge(parts)
 
 
+def headed_shaft_mesh(
+    *,
+    shaft_radius: float = 3.6,
+    head_radius: float = 6.5,
+    shaft_z: tuple[float, float] = (-4.0, 10.0),
+    head_z: tuple[float, float] = (-10.0, -4.0),
+    offset_x: float = 0.0,
+    offset_y: float = 0.0,
+    n: int = 32,
+    shaft_offset_x: float | None = None,
+    shaft_offset_y: float | None = None,
+) -> TriangleMesh:
+    shaft_x = offset_x if shaft_offset_x is None else shaft_offset_x
+    shaft_y = offset_y if shaft_offset_y is None else shaft_offset_y
+    return _merge(
+        [
+            prism_mesh(
+                radius=head_radius,
+                z0=head_z[0],
+                z1=head_z[1],
+                n=n,
+                offset_x=offset_x,
+                offset_y=offset_y,
+            ),
+            prism_mesh(
+                radius=shaft_radius,
+                z0=shaft_z[0],
+                z1=shaft_z[1],
+                n=n,
+                offset_x=shaft_x,
+                offset_y=shaft_y,
+            ),
+        ]
+    )
+
+
+def reverse_axial_mesh(mesh: TriangleMesh) -> TriangleMesh:
+    vertices = mesh.vertices_mm.copy()
+    vertices[:, 2] *= -1.0
+    faces = np.asarray(mesh.faces, dtype=np.int32)[:, ::-1]
+    return TriangleMesh(vertices_mm=vertices, faces=faces)
+
+
 def tilted_shaft_mesh(*, slope: float = 0.02, **kwargs) -> TriangleMesh:
     mesh = prism_mesh(**kwargs)
     vertices = mesh.vertices_mm.copy()

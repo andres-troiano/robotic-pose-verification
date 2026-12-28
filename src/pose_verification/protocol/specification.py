@@ -68,11 +68,14 @@ from pose_verification.models.spatial_maps import PREPROCESSING_CONTRACT, prepro
 from pose_verification.rendering.depth import NEAR_Z_MM
 
 SCHEMA = "transfer_comparison"
-VERSION = 2
+VERSION = 3
 SPECIFICATION_FILE = "transfer_specification.json"
 DRAFT_SPECIFICATION_FILE = "draft_specification.json"
+PREVIOUS_SPECIFICATION_FILE = "previous_specification.json"
 DRAFT_FINGERPRINT = "a8559f7ed3eb59534e77ba990bda4de2d6bbd13e530817adf9e64c9be56e0ac6"
+PREVIOUS_FINGERPRINT = "dc864452783b778b4dff5fcc5fe993c1f71860a8896d2214ec92b77cd04fcd94"
 DRAFT_VERSION = 1
+PREVIOUS_VERSION = 2
 
 DEVELOPMENT_CATEGORIES = ("tube_fitting", "zigzag")
 TRANSFER_TARGETS = ("chrome_screw", "din_connector", "d_sub_connector", "eye_bolt", "gear")
@@ -319,6 +322,61 @@ def _symmetry() -> dict[str, object]:
             "drift_flag_mm": SHAFT_DRIFT_FLAG_MM,
             "tip_plane_margin": SHAFT_TIP_PLANE_MARGIN,
             "head_radius_ratio": SHAFT_HEAD_RADIUS_RATIO,
+            "headed_terminal_resolution": {
+                "scope": (
+                    "headed Chrome screw category only; not a general classifier "
+                    "for mechanical parts"
+                ),
+                "axis_estimator": "retain the full-profile shaft axis; the interior fit is corroboration only",
+                "applies_when": (
+                    "the original full-profile winner fails only the terminal-margin "
+                    "check, touches exactly one terminal band, and passes every other "
+                    "version 2 requirement"
+                ),
+                "reject": [
+                    "a cylinder spanning both terminal bands",
+                    "a short tip whose interior intersection is shorter than the minimum run",
+                    "a tilted interval that fails the drift gate",
+                    "unresolved head or shaft ambiguity",
+                ],
+                "head_evidence": (
+                    "a separate qualifying maximal full-profile run, wholly disjoint "
+                    "from the shaft, reaching the opposite terminal band, meeting the "
+                    "existing cylinder quality and length conditions"
+                ),
+                "head_radius": (
+                    "the lower edge of the head 3 percent median-radius band must "
+                    "exceed the upper edge of the shaft 3 percent band"
+                ),
+                "head_uniqueness": (
+                    "the head must be the unique unambiguous larger physical feature; "
+                    "overlapping windows of the same feature are collapsed "
+                    "deterministically; a subwindow of the shaft is never counted as a head"
+                ),
+                "review": (
+                    "flag competing plausible features or unresolved coaxiality; "
+                    "record the separation between the head and shaft centres; "
+                    "the head does not replace the shaft estimator"
+                ),
+                "coaxiality_flag_mm": SHAFT_DRIFT_FLAG_MM,
+                "interior_corroboration": (
+                    "enumerate eligible windows over the original interior planes 6-94, "
+                    "recompute every eligibility test including interval median, head "
+                    "and drift checks; the unique interior winner must be the interior "
+                    "intersection of the original shaft and pass those checks"
+                ),
+                "axis_and_grid_match": (
+                    "the full-profile and interior fits must reproduce the same axis "
+                    "and grids under the existing deterministic numerical conventions, "
+                    "including the locked 1e-9 mm point tolerance; any discrepancy "
+                    "withholds automatic certification"
+                ),
+                "record": (
+                    "store the original terminal-margin flag and all supporting checks "
+                    "so the decision can be recomputed; bind the record to the "
+                    "specification fingerprint and CAD identity"
+                ),
+            },
             "numerical_status": "project conventions, not claimed sensor accuracy",
         },
         "engineering": {
@@ -775,6 +833,20 @@ def packaged_draft_specification() -> dict[str, object]:
     return copy.deepcopy(payload)
 
 
+def packaged_previous_specification() -> dict[str, object]:
+    text = resources.files("pose_verification.protocol").joinpath(PREVIOUS_SPECIFICATION_FILE).read_text(
+        encoding="utf-8"
+    )
+    payload = json.loads(text)
+    if fingerprint(payload) != PREVIOUS_FINGERPRINT:
+        raise ValueError("historical previous specification fingerprint mismatch")
+    if payload.get("schema") != SCHEMA or payload.get("version") != PREVIOUS_VERSION:
+        raise ValueError("historical previous specification identity mismatch")
+    if payload.get("status") != "frozen" or payload.get("unresolved_choices"):
+        raise ValueError("historical previous specification is not frozen")
+    return copy.deepcopy(payload)
+
+
 def lookup(specification: Mapping[str, object], dotted: str) -> object:
     node: object = specification
     for part in dotted.split("."):
@@ -805,6 +877,11 @@ def require_frozen(specification: Mapping[str, object]) -> None:
             raise ValueError("historical draft specification fingerprint mismatch")
         names = ", ".join(item["choice"] for item in draft["unresolved_choices"])
         raise ValueError(f"transfer specification is a draft with unresolved choices: {names}")
+    if isinstance(specification, Mapping) and specification.get("version") == PREVIOUS_VERSION:
+        previous = packaged_previous_specification()
+        if fingerprint(specification) != fingerprint(previous):
+            raise ValueError("historical previous specification fingerprint mismatch")
+        raise ValueError("historical previous specification is not the active frozen procedure")
     validated = validate_specification(specification)
     if validated["status"] != "frozen" or validated["unresolved_choices"]:
         names = ", ".join(item["choice"] for item in validated["unresolved_choices"])
