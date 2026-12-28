@@ -26,7 +26,7 @@ A short separate window profiles loading and collation, device preparation, the 
 
 ## Current evidence
 
-On the development pair, the CPU replay reproduced the saved seed-29 checkpoints and ordered target probabilities exactly. The local Apple GPU completed the same recipe faster and repeated its own checkpoints, but the full-pair probabilities, rankings and some view winners differed from the CPU reference. Cache verification remains a large fixed cost on both backends. After the tensors are in memory, convolutional training dominates the CPU pair.
+On the development pair, the CPU replay reproduced the saved seed-29 checkpoints and ordered target probabilities exactly. The local Apple GPU completed the same recipe faster and repeated its own checkpoints. Those GPU differences are a single-seed diagnostic against the saved seed-29 CPU predictions: full-pair probabilities, rankings and some view winners differed from that seed. They are not an official three-seed ensemble result. Cache verification remains a large fixed cost on both backends. After the tensors are in memory, convolutional training dominates the CPU pair.
 
 These measurements do not change the transfer specification. Outer training remains on the locked CPU path unless a later protocol review accepts a different backend.
 

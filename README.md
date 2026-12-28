@@ -197,7 +197,7 @@ uv run python -m pose_verification.cli.run_development_spatial \
 
 The command verifies the frozen baseline artifacts, writes a locked recipe, caches one signed 64 × 64 representation, trains paired models from scratch and freezes predictions before target labels are joined. Unsigned maps are derived from the signed tensors. The other five categories are not opened.
 
-A separate benchmark can replay and time one development pair on the locked CPU path or on a local GPU. See [docs/paired_training_benchmark.md](docs/paired_training_benchmark.md). The scientific comparison still uses the CPU recipe.
+A separate benchmark can replay and time one development pair on the locked CPU path or on a local GPU. See [docs/paired_training_benchmark.md](docs/paired_training_benchmark.md). The scientific comparison still uses the CPU recipe. Bounded cache access and two concurrent CPU pairs are described in [docs/bounded_cache_training.md](docs/bounded_cache_training.md).
 
 ## Transfer protocol
 

@@ -2,10 +2,23 @@
 
 from __future__ import annotations
 
+import json
 import random
+from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
+
+from pose_verification.datasets.cohort import COHORT_SCHEMA
+from pose_verification.evaluation.development import write_csv
+from pose_verification.evaluation.evidence_cache import (
+    counts_from_maps,
+    encode_candidate_map,
+    write_view_cache,
+)
+from pose_verification.models.spatial_cache import _array_sha256, _maps_sha256, cache_paths
+from pose_verification.models.spatial_maps import pooled_signed_tensor, preprocessing_fingerprint
 
 from pose_verification.models.features import FractionFeatures
 from pose_verification.protocol.folds import Candidate, Cohort, View
@@ -60,6 +73,129 @@ def synthetic_scores(target: Cohort):
     return baselines, seeds
 
 
+
+
+def _synthetic_maps(kind: str) -> dict[str, np.ndarray]:
+    silhouette = np.zeros((6, 6), dtype=bool)
+    silhouette[1:5, 1:5] = True
+    agreement = np.zeros((6, 6), dtype=bool)
+    nearer = np.zeros((6, 6), dtype=bool)
+    farther = np.zeros((6, 6), dtype=bool)
+    missing = np.zeros((6, 6), dtype=bool)
+    if kind == "positive":
+        agreement[1:5, 1:5] = True
+    else:
+        farther[1:5, 1:5] = True
+    return {
+        "silhouette": silhouette,
+        "agreement": agreement,
+        "nearer": nearer,
+        "farther": farther,
+        "missing": missing,
+    }
+
+
+def write_synthetic_signed_cache(root: Path) -> tuple[Path, Path]:
+    cohort = root / "cohort"
+    cache = root / "cache"
+    shard = root / "shard"
+    cohort.mkdir(parents=True)
+    cache.mkdir()
+    shard.mkdir()
+    keys = [
+        "tube_fitting|1|Ensenso|PPF|1|0",
+        "tube_fitting|1|Ensenso|PPF|1|1",
+        "zigzag|1|Ensenso|PPF|1|0",
+        "zigzag|1|Ensenso|PPF|1|1",
+    ]
+    kinds = ["positive", "negative", "positive", "negative"]
+    rows = []
+    identities = {}
+    tensors = []
+    by_view: dict[str, list] = {}
+    for key, kind in zip(keys, kinds, strict=True):
+        maps = _synthetic_maps(kind)
+        counts = counts_from_maps(maps)
+        view_key = key.rsplit("|", 1)[0]
+        rows.append(
+            {
+                "candidate_key": key,
+                "view_key": view_key,
+                "category": view_key.split("|", 1)[0],
+                "scene": "1",
+                "valid_transform": "True",
+                "eligible": "True",
+                "off_image": "False",
+                "silhouette_pixels": str(counts["silhouette_pixels"]),
+                "agreement": str(counts["agreement"]),
+                "nearer": str(counts["nearer"]),
+                "farther": str(counts["farther"]),
+                "missing": str(counts["missing"]),
+            }
+        )
+        tensor = pooled_signed_tensor(maps)
+        tensors.append(tensor)
+        identities[key] = {
+            "view_key": view_key,
+            "status": "scored",
+            "native_sha256": _maps_sha256(maps),
+            "tensor_sha256": _array_sha256(tensor),
+        }
+        by_view.setdefault(view_key, []).append(
+            encode_candidate_map(
+                candidate_key=key,
+                evidence=maps,
+                native_shape=(6, 6),
+                valid_transform=True,
+            )
+        )
+    sources = {}
+    for view_key, items in by_view.items():
+        view_shard = shard / view_key.replace("|", "_")
+        write_view_cache(view_shard / "evidence.npz", items, native_shape=(6, 6))
+        sources[view_key] = {"shard": str(view_shard)}
+    write_csv(cohort / "candidates.csv", rows)
+    (cohort / "view_sources.json").write_text(json.dumps(sources), encoding="utf-8")
+    (cohort / "fitting_eligible_index.json").write_text(json.dumps({"keys": keys}), encoding="utf-8")
+    (cohort / "cohort_manifest.json").write_text(
+        json.dumps(
+            {
+                "schema": COHORT_SCHEMA,
+                "camera_policy": "gram",
+                "fingerprint": "synthetic-cohort",
+            }
+        ),
+        encoding="utf-8",
+    )
+    paths = cache_paths(cache)
+    np.save(paths["tensors"], np.stack(tensors, axis=0).astype(np.float32))
+    paths["index"].write_text(
+        json.dumps(
+            {
+                "schema": "signed_spatial_cache_v1",
+                "cohort_fingerprint": "synthetic-cohort",
+                "preprocessing_fingerprint": preprocessing_fingerprint(),
+                "camera_policy": "gram",
+                "n_keys": len(keys),
+                "keys": keys,
+                "shape": [len(keys), 4, 64, 64],
+                "dtype": "float32",
+                "identities": identities,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return cohort, cache
+
+
+@pytest.fixture
+def synthetic_signed_cache(tmp_path: Path):
+    return write_synthetic_signed_cache(tmp_path)
+
+
+@pytest.fixture
+def synthetic_signed_cache_factory():
+    return write_synthetic_signed_cache
 
 
 @pytest.fixture
