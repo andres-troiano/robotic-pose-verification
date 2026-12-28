@@ -1,0 +1,640 @@
+"""Versioned specification for the cross-category transfer comparison."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+import copy
+import hashlib
+from importlib import resources
+import json
+from pathlib import Path
+
+from pose_verification.datasets.robi_inventory import (
+    CATEGORIES as DEVELOPMENT_SPECS,
+    PILOT_GENERATOR,
+    PILOT_SCENES,
+    PILOT_SENSOR,
+)
+from pose_verification.decisions.selection import TIE_BREAK_SEED
+from pose_verification.evaluation.evidence_cache import CACHE_SCHEMA as EVIDENCE_CACHE_SCHEMA
+from pose_verification.evaluation.evidence_cache import CODE_CONVENTION
+from pose_verification.evaluation.labels import TOLERANCES
+from pose_verification.evaluation.probabilities import PROBABILITY_BIN_EDGES
+from pose_verification.evaluation.support import AGREEMENT_BAND_MM
+from pose_verification.geometry.surface import SAMPLE_COUNT
+from pose_verification.geometry.transforms import (
+    CAMERA_POLICY_GRAM,
+    CAMERA_POLICY_STRICT,
+    PPF_POLICY_ORIENTED,
+    PPF_POLICY_STRICT,
+    camera_policy_record,
+    ppf_policy_record,
+)
+from pose_verification.models.baselines import MODEL_SETTINGS, PROBABILITY_THRESHOLD
+from pose_verification.models.features import FEATURE_CONTRACT
+from pose_verification.models.spatial_cache import CACHE_SCHEMA as SPATIAL_CACHE_SCHEMA
+from pose_verification.models.spatial_cnn import (
+    ADAM_BETAS,
+    ADAM_EPS,
+    BATCH_SIZE,
+    LEARNING_RATE,
+    MAX_TRAINABLE_PARAMETERS,
+    MODEL_CONTRACT,
+    N_EPOCHS,
+    SEEDS,
+    WEIGHT_DECAY,
+)
+from pose_verification.models.spatial_maps import PREPROCESSING_CONTRACT, preprocessing_fingerprint
+from pose_verification.rendering.depth import NEAR_Z_MM
+
+SCHEMA = "transfer_comparison"
+VERSION = 1
+SPECIFICATION_FILE = "transfer_specification.json"
+
+DEVELOPMENT_CATEGORIES = ("tube_fitting", "zigzag")
+TRANSFER_TARGETS = ("chrome_screw", "din_connector", "d_sub_connector", "eye_bolt", "gear")
+ALL_CATEGORIES = DEVELOPMENT_CATEGORIES + TRANSFER_TARGETS
+
+PROBABILITY_METHODS = ("constant", "geometric_support", "fraction_logistic", "signed", "unsigned")
+DECISION_METHODS = ("geometric_support", "fraction_logistic", "signed", "unsigned")
+SPATIAL_METHODS = ("signed", "unsigned")
+EXPLORATORY_METHOD = "agreement_given_valid"
+PRIMARY_LABEL = "10pct"
+SENSITIVITY_LABELS = ("5pct", "15pct", "2mm")
+GEAR_SENSITIVITY_LABEL = "gear_twelvefold_10pct"
+COVERAGE_TARGET = 0.80
+HIGH_SUPPORT_CUTOFF = 0.70
+OFF_IMAGE_SCORE = 0.0
+CANDIDATE_TOP_FRACTION = 0.10
+CURVE_POINTS = 20
+BOOTSTRAP_REPLICATES = 5000
+BOOTSTRAP_SEED = 20261228
+BOOTSTRAP_LEVEL = 0.95
+AXIAL_DISPLACEMENT_BOUND_MM = 0.05
+SPATIAL_PARAMETERS = 24_817
+
+# Quartile edges of development evidence fractions under equal category mass.
+DIAGNOSTIC_BINS = {
+    "support": [0.0, 0.177, 0.366, 0.596, 1.0],
+    "missing_fraction": [0.0, 0.090, 0.173, 0.277, 1.0],
+    "nearer_fraction": [0.0, 0.044, 0.138, 0.289, 1.0],
+    "farther_fraction": [0.0, 0.080, 0.206, 0.343, 1.0],
+}
+
+_CATEGORY_TABLE = {
+    "tube_fitting": ("Tube fitting", 24.5, 18938, 0, "sixfold_local_y"),
+    "zigzag": ("Zigzag", 76.2, 8739, 2, "identity"),
+    "chrome_screw": ("Chrome screw", 29.1, 68696, 0, "axial_shaft_local_z"),
+    "din_connector": ("DIN connector", 32.5, 47082, 11, "identity"),
+    "d_sub_connector": ("D-Sub connector", 30.2, 107129, 0, "identity"),
+    "eye_bolt": ("Eye bolt", 47.2, 16425, 5, "twofold_local_y"),
+    "gear": ("Gear", 36.8, 11887, 8, "identity"),
+}
+
+_DEVELOPMENT_CAD = {
+    "tube_fitting": "220158a13d388584bd2b4a74720533fa7bfc95ab3e6acc2dae8b8d8bfccdd3be",
+    "zigzag": "db022821ebc7099aaa4f0283073d6eeb2034feac7cff938a05f5cbc206a988f0",
+}
+
+
+def canonical_json(payload: object) -> bytes:
+    return json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
+    ).encode("utf-8")
+
+
+def fingerprint(payload: object) -> str:
+    return hashlib.sha256(canonical_json(payload)).hexdigest()
+
+
+def _jsonable(payload: object):
+    return json.loads(json.dumps(payload))
+
+
+def fold_plan() -> list[dict[str, object]]:
+    return [
+        {
+            "fold": target,
+            "target": target,
+            "training": [category for category in ALL_CATEGORIES if category != target],
+        }
+        for target in TRANSFER_TARGETS
+    ]
+
+
+def _categories() -> dict[str, object]:
+    table = {}
+    for key in ALL_CATEGORIES:
+        name, diameter, proposals, empty, symmetry = _CATEGORY_TABLE[key]
+        development = key in DEVELOPMENT_CATEGORIES
+        if development:
+            spec = DEVELOPMENT_SPECS[key]
+            if spec.diameter_mm != diameter or spec.symmetry != symmetry:
+                raise RuntimeError(f"development category {key} disagrees with the inventory")
+        table[key] = {
+            "name": name,
+            "role": "development" if development else "transfer_target",
+            "nominal_diameter_mm": diameter,
+            "primary_tolerance_mm": round(0.10 * diameter, 10),
+            "symmetry": symmetry,
+            "inventory": {
+                "scenes": len(PILOT_SCENES),
+                "views": 696,
+                "proposals": proposals,
+                "empty_lists": empty,
+            },
+            "cad": {
+                "member": f"_CAD_models/{DEVELOPMENT_SPECS[key].cad_name}" if development else None,
+                "sha256": _DEVELOPMENT_CAD.get(key),
+                "identity": (
+                    "pinned SHA-256 of the official STL"
+                    if development
+                    else "official STL member of the pinned CAD archive; member name and "
+                    "SHA-256 are recorded at preflight before any label is computed"
+                ),
+            },
+        }
+    return table
+
+
+def _geometry() -> dict[str, object]:
+    return {
+        "units": "millimetres",
+        "frame_convention": "stored annotation and PPF matrices are object-to-world",
+        "object_to_camera": "inverse(camera_pose) @ object_placement",
+        "camera_policy": camera_policy_record(CAMERA_POLICY_GRAM),
+        "ppf_policy": ppf_policy_record(PPF_POLICY_ORIENTED),
+        "annotation_policy": ppf_policy_record(PPF_POLICY_STRICT),
+        "generic_inverse_policy": CAMERA_POLICY_STRICT,
+        "camera_inversion": "R_inv = R.T; t_inv = -R.T @ t; no matrix inverse and no SO(3) projection",
+        "depth": {
+            "depth_unit_mm": 0.03125,
+            "missing_value": 0,
+            "finite_required": True,
+            "image_size": [1280, 1024],
+        },
+        "mesh": "binary STL; vertices merged after rounding to 6 decimals, keeping the first occurrence",
+        "renderer": {
+            "implementation": "pose_verification.rendering.depth.render_depth",
+            "isolation": "each candidate is rendered alone",
+            "near_z_mm": NEAR_Z_MM,
+        },
+        "evidence": {
+            "residual": "measured_depth - rendered_depth",
+            "agreement_band_mm": AGREEMENT_BAND_MM,
+            "agreement": "valid and abs(residual) <= band",
+            "nearer": "valid and residual < -band",
+            "farther": "valid and residual > band",
+            "missing": "silhouette pixel without a usable return",
+            "support": "agreement / silhouette_pixels",
+            "cache_schema": EVIDENCE_CACHE_SCHEMA,
+            "codes": CODE_CONVENTION,
+        },
+        "alignment_check": (
+            "verify_object_to_world_convention with the inverted-object control on one "
+            "deterministic view per scene before fitting; failure blocks the run"
+        ),
+        "alignment_check_view": "the lowest listed view identifier admitted by the camera policy in each scene",
+        "reconstruction_diagnostics": "lean",
+    }
+
+
+def _symmetry() -> dict[str, object]:
+    return {
+        "rotation": "rotation_about_axis with translation c - R c",
+        "conventions": {
+            "identity": {"order": 1},
+            "sixfold_local_y": {"order": 6, "direction": [0.0, 1.0, 0.0], "point_mm": [0.0, 0.0, 0.0]},
+            "twofold_local_y": {"order": 2, "direction": [0.0, 1.0, 0.0], "point_mm": None},
+            "axial_shaft_local_z": {
+                "nominal_direction": [0.0, 0.0, 1.0],
+                "axis_fit": "fit the shaft axis from cylindrical CAD sections",
+                "max_displacement_to_nearest_sample_mm": AXIAL_DISPLACEMENT_BOUND_MM,
+                "discretization": (
+                    "n = axial_sample_count(r_max, 0.05), the smallest n with "
+                    "2 r_max sin(pi / (2 n)) <= 0.05 mm, where r_max is the largest "
+                    "vertex distance from the fitted axis line"
+                ),
+                "borderline": "bound < e <= bound + 0.05 mm for any reported tolerance",
+                "refinement": "recompute borderline labels on a finer angular grid",
+            },
+        },
+        "axis_validation": {
+            "sections": "section_centres with 5 sections between 15% and 85% of the axis extent",
+            "surface_sample": SAMPLE_COUNT,
+            "surface_check": "forward and backward point-to-mesh distances after one symmetry step",
+            "requirement": "verify the axis line and its offset against the recorded CAD version before labels are frozen",
+        },
+        "gear_sensitivity": {
+            "label": GEAR_SENSITIVITY_LABEL,
+            "order": 12,
+            "use": "separate fixed-score ranking diagnostic on Gear only",
+        },
+    }
+
+
+def _labels() -> dict[str, object]:
+    return {
+        "displacement": "min over annotations and symmetries of the max corresponding-vertex distance",
+        "vertices": "all merged CAD vertices; a convex-hull shortcut is allowed only after matching the full mesh on a sample",
+        "match_tie_atol_mm": 1e-9,
+        "annotations": "all annotated placements",
+        "inclusive": True,
+        "primary": PRIMARY_LABEL,
+        "tolerances": [
+            {"name": t.name, "kind": t.kind, "value": t.value} for t in TOLERANCES
+        ],
+        "sensitivities": list(SENSITIVITY_LABELS),
+        "sensitivity_use": "fixed scores and winners; ranking diagnostics only, without calibration claims",
+    }
+
+
+def _ledger() -> dict[str, object]:
+    return {
+        "view_key": "category|scene|sensor|generator|view",
+        "candidate_key": "view_key|zero_based_source_index",
+        "view_inventory": "every view listed in each scene list.txt",
+        "physical_scene": "category|scene; discovered shared arrangements form one group",
+        "duplicate_proposals": "retained; exact duplicate float64 transforms within a view are counted",
+        "expected_exclusions": {
+            "invalid_camera": "view excluded and recorded in the exclusion ledger",
+            "invalid_proposal": (
+                "row retained with reasons and undefined scores; excluded from ranking, "
+                "fitting, candidate weights and availability"
+            ),
+        },
+        "unexpected_failures": [
+            "missing, empty, corrupt or unreadable input",
+            "inventory counts that differ from the recorded census",
+            "duplicate or missing keys",
+            "invalid or empty annotation table",
+            "non-numeric pose ordering",
+            "missing evidence map for a valid on-image proposal",
+            "a category or scene without admitted views",
+        ],
+        "failure_behavior": "stop the run until reconciled; failures never shrink the cohort silently",
+        "off_image": {
+            "score": OFF_IMAGE_SCORE,
+            "candidate_evaluation": True,
+            "availability": True,
+            "handoff_eligible": False,
+            "fitting_eligible": False,
+        },
+        "zero_valid_returns": "support 0; agreement_given_valid undefined and ineligible for that ranking only",
+        "empty_views": "retained in every view denominator",
+        "all_ineligible_views": "retained in every view denominator and counted separately",
+        "availability": ["all valid proposals", "eligible proposals"],
+    }
+
+
+def _models() -> dict[str, object]:
+    return {
+        "probability_methods": list(PROBABILITY_METHODS),
+        "decision_methods": list(DECISION_METHODS),
+        "exploratory_ranking": {
+            EXPLORATORY_METHOD: "agreement / valid returns; ranking only and uncalibrated"
+        },
+        "feature_contract": _jsonable(FEATURE_CONTRACT),
+        "baselines": _jsonable(MODEL_SETTINGS),
+        "baseline_details": {
+            "constant_weights": "hierarchical source weights",
+            "geometric_support_weights": "hierarchical source weights",
+            "geometric_support_y_range": [0.0, 1.0],
+            "geometric_support_clipping": "target support clipped to the fitted source range",
+            "fraction_logistic_objective": (
+                "mean(pointwise HalfBinomialLoss) + (alpha / sum(sample_weight)) * 0.5 * "
+                "||coefficients||_2^2 with an unpenalized intercept"
+            ),
+            "fraction_logistic_convergence": "non-convergence or reaching max_iter is a failure",
+        },
+        "spatial": {
+            "preprocessing": _jsonable(PREPROCESSING_CONTRACT),
+            "preprocessing_fingerprint": preprocessing_fingerprint(),
+            "pooling_check": {"atol": 1e-5, "rtol": 1e-5},
+            "cache_schema": SPATIAL_CACHE_SCHEMA,
+            "architecture": _jsonable(MODEL_CONTRACT),
+            "trainable_parameters": SPATIAL_PARAMETERS,
+            "parameter_limit": MAX_TRAINABLE_PARAMETERS,
+            "optimizer": {
+                "name": "AdamW",
+                "lr": LEARNING_RATE,
+                "betas": list(ADAM_BETAS),
+                "eps": ADAM_EPS,
+                "weight_decay": WEIGHT_DECAY,
+                "amsgrad": False,
+            },
+            "fitting": {
+                "seeds": list(SEEDS),
+                "batch_size": BATCH_SIZE,
+                "epochs": N_EPOCHS,
+                "scheduler": None,
+                "early_stopping": None,
+                "oversampling": False,
+                "weight_normalization": "hierarchical source weights rescaled to global mean one",
+                "batch_loss": "mean of weight times per-example BCE; not renormalized by the batch weight sum",
+                "pair_initialization": "clone the same initial parameter state within each S/U pair",
+                "pair_order": "the same independently generated epoch permutations of source keys",
+                "precision": "float32",
+                "from_scratch": True,
+            },
+            "randomness": {
+                "initialization": "torch.manual_seed(seed) followed by default PyTorch layer initialization",
+                "epoch_order": "random.Random(seed).shuffle of lexicographically sorted source keys, once per epoch",
+                "inference_order": "lexicographically sorted target keys in batches of 128",
+            },
+            "execution": {"device": "cpu", "torch_threads": 1, "deterministic_algorithms": True},
+            "ensemble": "arithmetic mean of the three per-seed sigmoid probabilities",
+            "seed_selection": False,
+            "added_calibration": None,
+        },
+        "model_selection": None,
+        "hyperparameter_search": None,
+    }
+
+
+def _evaluation() -> dict[str, object]:
+    return {
+        "primary": {
+            "metric": "weighted candidate Brier",
+            "contrast": "geometric_support_minus_signed",
+            "aggregate": "equal-category mean over the five transfer targets",
+        },
+        "secondary_contrasts": ["unsigned_minus_signed", "fraction_logistic_minus_signed"],
+        "operational": {
+            "coverage_target": COVERAGE_TARGET,
+            "contrast": "geometric_support_minus_signed",
+            "context": ["fraction_logistic", "unsigned"],
+            "units": "percentage points",
+            "boundary": "proportional inclusion of the boundary score group",
+            "coverage_tolerance": 1e-15,
+            "unsupported": "risk is null when the target coverage is unattainable; no extrapolation",
+            "aggregate": "equal-category mean only when all five targets are supported",
+        },
+        "decisions": {
+            "ranking": {
+                "geometric_support": "raw_support",
+                "fraction_logistic": "probability",
+                "signed": "probability",
+                "unsigned": "probability",
+            },
+            "threshold_score": "probability for every method",
+            "tie_break": {
+                "seed": TIE_BREAK_SEED,
+                "algorithm": (
+                    "sort eligible candidate keys lexicographically, shuffle with "
+                    "random.Random(seed), rank by descending score then shuffled position"
+                ),
+            },
+            "policies": ["always_forward", "probability_threshold"],
+            "probability_threshold": PROBABILITY_THRESHOLD,
+        },
+        "reliability_bin_edges": list(PROBABILITY_BIN_EDGES),
+        "winner_reliability": "view weights of views with a winner, normalized within each bin",
+        "curves": {
+            "risk_coverage_points": CURVE_POINTS,
+            "precision_recall": "weighted candidate precision-recall with tied scores grouped",
+        },
+        "candidate_diagnostics": {
+            "top_fraction": CANDIDATE_TOP_FRACTION,
+            "false_accepts_per_1000_proposals_threshold": PROBABILITY_THRESHOLD,
+            "views_with_surviving_correct_candidate_threshold": PROBABILITY_THRESHOLD,
+        },
+        "high_support_slice": {
+            "rule": "geometric_support winner raw support >= cutoff; same views for every method",
+            "cutoff": HIGH_SUPPORT_CUTOFF,
+            "interpretation": "exploratory ranking slice",
+        },
+        "diagnostic_bins": {
+            "source": "rounded quartiles of development evidence fractions with equal category mass",
+            "edges": DIAGNOSTIC_BINS,
+            "closure": "left-closed bins; the last bin includes 1.0",
+            "annotation_visibility": {
+                "edges": list(PROBABILITY_BIN_EDGES),
+                "subject": "matched annotation of each candidate",
+                "use": "error analysis only",
+            },
+        },
+        "reporting": [
+            "raw counts and weighted rates",
+            "four outcomes with incorrect handoffs split by availability",
+            "correct handoffs per 1,000 views",
+            "tie frequencies",
+            "empty and all-ineligible views",
+            "per-seed diagnostics",
+            "paired corrections and regressions with S as the challenger",
+        ],
+        "resources": [
+            "hardware and software",
+            "stage wall time",
+            "peak memory",
+            "storage",
+            "inference latency per view",
+        ],
+        "separation": "transfer results are reported apart from development results",
+    }
+
+
+def _uncertainty() -> dict[str, object]:
+    return {
+        "method": "paired scene bootstrap with fixed predictions",
+        "replicates": BOOTSTRAP_REPLICATES,
+        "seed": BOOTSTRAP_SEED,
+        "rng": "numpy.random.Generator(numpy.random.PCG64(seed))",
+        "draw_order": "for each replicate, draw for each target in fold order",
+        "sampling": "draw as many physical scenes as observed, with replacement, within each target",
+        "weights": "each draw receives equal scene mass; multiplicity is preserved",
+        "coverage_boundary": "recomputed for each method in each replicate",
+        "interval": {"kind": "percentile", "level": BOOTSTRAP_LEVEL, "quantile_method": "linear"},
+        "unsupported": "count unsupported replicates and report the paired supported denominator",
+        "leave_one_target_out": "range of the mean after omitting each target",
+        "interpretation": "conditional on the fitted models and the observed part types",
+    }
+
+
+def _execution() -> dict[str, object]:
+    return {
+        "stages": ["preflight", "reconstruction", "fitting_and_scoring", "sealing", "evaluation"],
+        "training_labels": "only the six training categories of the fold",
+        "target_label_isolation": "target labels are unavailable to preprocessing, fitting, prediction and decisions",
+        "sealing": "all five folds seal predictions, winners and executable decisions before any outcome is computed",
+        "integrity_checks": "keys, shapes, finiteness, ranges and hashes only",
+        "restart": "reuse a completed fold or seed only when specification, input and output fingerprints match",
+        "mismatch": "fail without overwriting",
+        "incomplete_output": "discard and recompute the incomplete unit",
+        "failure": "stop; no fold is dropped or replaced",
+        "post_freeze_corrections": (
+            "disclose the defect, the affected results and the original fingerprint; "
+            "issue a new specification version and keep the original outputs"
+        ),
+        "prohibited": [
+            "pooled development-only model",
+            "target normalization",
+            "cross-fold warm starts",
+            "calibration on the held-out category",
+            "adaptation following outer results",
+        ],
+    }
+
+
+def _unresolved() -> list[dict[str, str]]:
+    return [
+        {
+            "choice": "discrete_axis_offset_rule",
+            "detail": "The criterion that decides when a measured axis offset replaces the origin for discrete symmetries is not fixed.",
+        },
+        {
+            "choice": "screw_shaft_axis_fit",
+            "detail": "The selection of cylindrical shaft sections and the axis estimator for Chrome screw are not fixed.",
+        },
+        {
+            "choice": "screw_refinement_grid",
+            "detail": "The refinement factor of the finer angular grid for borderline Chrome screw labels is not fixed.",
+        },
+        {
+            "choice": "gear_twelvefold_axis",
+            "detail": "The axis line for the separate 12-fold Gear sensitivity is not fixed.",
+        },
+    ]
+
+
+def _preflight() -> list[dict[str, str]]:
+    return [
+        {"condition": "source_identity", "detail": "Record archive identities and CAD member names and hashes for the transfer targets."},
+        {"condition": "inventory_reconciliation", "detail": "Match listed views, proposals and empty lists to the recorded census."},
+        {"condition": "axis_measurement", "detail": "Measure and record the axis lines and offsets for Eye bolt, Chrome screw and the Gear sensitivity."},
+        {"condition": "screw_sampling", "detail": "Record the fitted shaft axis, maximum radius and resulting angular sample count."},
+        {"condition": "frame_alignment", "detail": "Pass the object-to-world alignment check for every scene."},
+        {"condition": "shared_arrangements", "detail": "Check for shared physical arrangements across categories."},
+        {"condition": "visibility_encoding", "detail": "Confirm that annotation visibility is a fraction in [0, 1] before using the visibility bins."},
+        {"condition": "isolated_reconstruction", "detail": "Store labels apart from model inputs and emit no outcome summaries during reconstruction."},
+        {"condition": "bounded_memory_cache", "detail": "Provide one read-only signed cache by full key with bounded-memory batch loading."},
+    ]
+
+
+def build_specification() -> dict[str, object]:
+    """Return the specification implied by the installed implementation."""
+
+    unresolved = _unresolved()
+    return _jsonable(
+        {
+            "schema": SCHEMA,
+            "version": VERSION,
+            "status": "draft" if unresolved else "frozen",
+            "purpose": "fixed comparison of pose verifiers on held-out part categories",
+            "data": {
+                "dataset": "ROBI",
+                "sensor": PILOT_SENSOR,
+                "generator": PILOT_GENERATOR,
+                "scenes": list(PILOT_SCENES),
+                "cad_archive_sha256": "7b7c2e7ba736de9957db1ad94481b0cf0b631ceb391e5570bbd798f017886d12",
+                "camera_calibration": {
+                    "toolkit_revision": "228e67cda9aa49aca3ea03d293948ccad1b06d57",
+                    "file": "cam/Ensenso_DEPTH.yml",
+                    "sha256": "77e0ff22b95afece583fec3f03471abae14629291bd3f3af5bef20bc5cc95a78",
+                },
+                "categories": _categories(),
+                "prior_exposure": (
+                    "An earlier audit examined file coverage, transforms and proximity of "
+                    "candidate origins to annotations across all categories."
+                ),
+            },
+            "folds": {
+                "plan": fold_plan(),
+                "training": "from scratch on the other six categories",
+                "disjointness": "category and physical scene within each fold",
+                "overlap": "training sets overlap across folds",
+            },
+            "geometry": _geometry(),
+            "symmetry": _symmetry(),
+            "labels": _labels(),
+            "ledger": _ledger(),
+            "weighting": {
+                "candidate": "equal category, then scene, then contributing view, then candidate",
+                "view": "equal category, then scene, then every admitted view",
+                "fitting": "fitting-eligible candidates of the training categories",
+                "evaluation": "all valid candidates of the target, including off-image proposals",
+                "fold_local": "every normalization and learned transformation uses only the fold's training categories",
+            },
+            "models": _models(),
+            "evaluation": _evaluation(),
+            "uncertainty": _uncertainty(),
+            "execution": _execution(),
+            "preflight_conditions": _preflight(),
+            "unresolved_choices": unresolved,
+        }
+    )
+
+
+def _differences(expected: object, actual: object, path: str = "") -> list[str]:
+    if isinstance(expected, dict) and isinstance(actual, dict):
+        found = []
+        for key in sorted(set(expected) | set(actual)):
+            child = f"{path}.{key}" if path else str(key)
+            if key not in expected:
+                found.append(f"unexpected setting {child}")
+            elif key not in actual:
+                found.append(f"missing setting {child}")
+            else:
+                found.extend(_differences(expected[key], actual[key], child))
+        return found
+    if canonical_json(expected) != canonical_json(actual):
+        return [f"setting {path} differs from the locked specification"]
+    return []
+
+
+def validate_specification(specification: Mapping[str, object]) -> dict[str, object]:
+    """Validate a specification against the installed implementation."""
+
+    if not isinstance(specification, Mapping):
+        raise ValueError("specification must be a JSON object")
+    if specification.get("schema") != SCHEMA or specification.get("version") != VERSION:
+        raise ValueError(f"unsupported specification; expected {SCHEMA} version {VERSION}")
+    problems = _differences(build_specification(), _jsonable(specification))
+    if problems:
+        raise ValueError("invalid transfer specification: " + "; ".join(problems[:10]))
+    return copy.deepcopy(dict(specification))
+
+
+def load_specification(path: Path) -> dict[str, object]:
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"specification is not valid JSON: {path}") from exc
+    return validate_specification(payload)
+
+
+def packaged_specification() -> dict[str, object]:
+    text = resources.files("pose_verification.protocol").joinpath(SPECIFICATION_FILE).read_text(
+        encoding="utf-8"
+    )
+    return validate_specification(json.loads(text))
+
+
+def lookup(specification: Mapping[str, object], dotted: str) -> object:
+    node: object = specification
+    for part in dotted.split("."):
+        if not isinstance(node, Mapping) or part not in node:
+            raise ValueError(f"unknown setting {dotted}")
+        node = node[part]
+    return node
+
+
+def bind_settings(
+    specification: Mapping[str, object],
+    overrides: Mapping[str, object] | None = None,
+) -> dict[str, object]:
+    """Return effective settings and refuse any override that contradicts the specification."""
+
+    validated = validate_specification(specification)
+    for dotted, value in (overrides or {}).items():
+        locked = lookup(validated, dotted)
+        if canonical_json(_jsonable(value)) != canonical_json(locked):
+            raise ValueError(f"override {dotted} contradicts the locked specification")
+    return validated
+
+
+def require_frozen(specification: Mapping[str, object]) -> None:
+    validated = validate_specification(specification)
+    if validated["status"] != "frozen" or validated["unresolved_choices"]:
+        names = ", ".join(item["choice"] for item in validated["unresolved_choices"])
+        raise ValueError(f"transfer specification is a draft with unresolved choices: {names}")

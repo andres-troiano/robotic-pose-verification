@@ -49,6 +49,40 @@ def sixfold_local_y(axis_point_mm: np.ndarray | None = None) -> tuple[np.ndarray
     return tuple(rotation_about_axis(axis, k * np.pi / 3.0) for k in range(6))
 
 
+def nfold_about_axis(axis: AxisLine, order: int) -> tuple[np.ndarray, ...]:
+    """Return ``order`` equally spaced rotations about an axis line."""
+
+    if order < 1:
+        raise ValueError("symmetry order must be positive")
+    return tuple(rotation_about_axis(axis, 2.0 * np.pi * k / order) for k in range(order))
+
+
+def max_axis_radius_mm(vertices_mm: np.ndarray, axis: AxisLine) -> float:
+    direction = np.asarray(axis.direction, dtype=np.float64)
+    direction = direction / np.linalg.norm(direction)
+    offsets = np.asarray(vertices_mm, dtype=np.float64) - np.asarray(axis.point_mm, dtype=np.float64)
+    radial = offsets - np.outer(offsets @ direction, direction)
+    return float(np.max(np.linalg.norm(radial, axis=1)))
+
+
+def axial_sample_count(radius_mm: float, max_displacement_mm: float) -> int:
+    """Smallest number of equally spaced angles bounding the chord to the nearest sample.
+
+    The farthest angle from a sampled rotation is half a step, ``pi / n``. The
+    chord of that rotation at ``radius_mm`` is ``2 r sin(pi / (2 n))``.
+    """
+
+    if not (radius_mm > 0.0 and max_displacement_mm > 0.0):
+        raise ValueError("radius and displacement bound must be positive")
+    if max_displacement_mm >= 2.0 * radius_mm:
+        return 1
+    half_angle = np.arcsin(max_displacement_mm / (2.0 * radius_mm))
+    count = max(1, int(np.ceil(np.pi / (2.0 * half_angle))))
+    while 2.0 * radius_mm * np.sin(np.pi / (2.0 * count)) > max_displacement_mm:
+        count += 1
+    return count
+
+
 def nearest_vertex_residual_mm(mesh: TriangleMesh, transform: np.ndarray) -> float:
     moved = transform_points(transform, mesh.vertices_mm)
     deltas = moved[:, None, :] - mesh.vertices_mm[None, :, :]

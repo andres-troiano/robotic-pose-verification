@@ -14,7 +14,7 @@ A geometrically valid prediction agrees with a reference placement under a defin
 
 ## Implementation status
 
-The package can replay one support-based decision per view from a local derived proposal table, and it can reconstruct original ROBI views from local CAD, ordinary depth, calibration and PPF inputs. New reconstructions admit a PPF transform when it is finite, homogeneous, positively oriented and close to orthogonal in float64. A determinant away from 1 is recorded as a diagnostic flag. The development reconstruction can process every listed Ensenso view of Tube fitting and Zigzag, resume verified shards and cache cropped evidence maps. Historical M1.5 commands keep the strict camera predicate. New experiments, including the first development baselines, name the Gram camera policy explicitly. Constant, isotonic geometric-support and fraction-logistic baselines can be fit on one development category and scored on the other. Paired signed and unsigned convolutional verifiers can be trained on the same split from pooled evidence maps.
+The package can replay one support-based decision per view from a local derived proposal table, and it can reconstruct original ROBI views from local CAD, ordinary depth, calibration and PPF inputs. New reconstructions admit a PPF transform when it is finite, homogeneous, positively oriented and close to orthogonal in float64. A determinant away from 1 is recorded as a diagnostic flag. The development reconstruction can process every listed Ensenso view of Tube fitting and Zigzag, resume verified shards and cache cropped evidence maps. Historical M1.5 commands keep the strict camera predicate. New experiments, including the first development baselines, name the Gram camera policy explicitly. Constant, isotonic geometric-support and fraction-logistic baselines can be fit on one development category and scored on the other. Paired signed and unsigned convolutional verifiers can be trained on the same split from pooled evidence maps. A draft specification describes the five-fold cross-category transfer comparison.
 
 ## Setup
 
@@ -197,6 +197,17 @@ uv run python -m pose_verification.cli.run_development_spatial \
 
 The command verifies the frozen baseline artifacts, writes a locked recipe, caches one signed 64 × 64 representation, trains paired models from scratch and freezes predictions before target labels are joined. Unsigned maps are derived from the signed tensors. The other five categories are not opened.
 
+## Transfer protocol
+
+The cross-category comparison is described by a versioned specification. Validate it and print the five-fold plan without reading data:
+
+```bash
+uv run python -m pose_verification.cli.plan_transfer \
+  --specification src/pose_verification/protocol/transfer_specification.json
+```
+
+See [docs/transfer_protocol.md](docs/transfer_protocol.md) for its status and scope.
+
 ## Project map
 
 - `src/pose_verification/datasets/` — derived tables and original ROBI scene inputs
@@ -205,7 +216,9 @@ The command verifies the frozen baseline artifacts, writes a locked recipe, cach
 - `src/pose_verification/decisions/` — ranking and abstention
 - `src/pose_verification/evaluation/` — labels, support, displacement and handoff outcomes
 - `src/pose_verification/models/` — development baselines and compact spatial verifiers
+- `src/pose_verification/protocol/` — transfer specification, folds and sealed outputs
 - `src/pose_verification/cli/` — command-line orchestration
+- `docs/` — protocol documentation
 - `tests/` — public tests
 - `AGENTS.md` — contributor conventions
 

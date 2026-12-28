@@ -74,3 +74,52 @@ def reliability_table(
             }
         )
     return rows
+
+
+def reliability_with_counts(
+    probabilities: Mapping[str, float],
+    labels: Mapping[str, float],
+    weights: Mapping[str, float],
+    *,
+    edges: Sequence[float] = PROBABILITY_BIN_EDGES,
+) -> list[dict[str, float | int | None]]:
+    """Reliability table extended with raw positive counts and raw rates."""
+
+    rows = reliability_table(probabilities, labels, weights, edges=edges)
+    for row in rows:
+        positives = sum(
+            1
+            for key, value in probabilities.items()
+            if labels[key] > 0.0
+            and (
+                row["low"] <= value < row["high"]
+                or (row["inclusive_high"] and value == row["high"])
+            )
+        )
+        row["n_positive"] = positives
+        row["raw_rate"] = positives / row["n"] if row["n"] else None
+    return rows
+
+
+def brier_decomposition(
+    probabilities: Mapping[str, float],
+    labels: Mapping[str, float],
+    weights: Mapping[str, float],
+) -> dict[str, float]:
+    """Split the weighted Brier score into squared mean error and residual variance."""
+
+    brier = weighted_brier(probabilities, labels, weights)
+    mean_prediction = weighted_mean(probabilities, weights)
+    prevalence = weighted_mean(labels, weights)
+    mean_error = mean_prediction - prevalence
+    residual = {
+        key: (probabilities[key] - labels[key] - mean_error) ** 2 for key in probabilities
+    }
+    return {
+        "brier": brier,
+        "mean_prediction": mean_prediction,
+        "prevalence": prevalence,
+        "mean_error": mean_error,
+        "squared_mean_error": mean_error**2,
+        "residual_variance": weighted_mean(residual, weights),
+    }
