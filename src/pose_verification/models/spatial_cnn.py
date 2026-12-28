@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
+import os
 import random
 
 import numpy as np
@@ -89,6 +90,63 @@ def configure_deterministic_cpu() -> dict[str, object]:
     }
 
 
+def mps_fallback_enabled() -> bool:
+    return os.environ.get("PYTORCH_ENABLE_MPS_FALLBACK", "0") not in {"", "0"}
+
+
+def resolve_training_device(device: str) -> torch.device:
+    if device == "cpu":
+        return torch.device("cpu")
+    if device != "mps":
+        raise ValueError(f"unsupported training device: {device}")
+    if mps_fallback_enabled():
+        raise RuntimeError("MPS CPU fallback must stay disabled")
+    if not (getattr(torch.backends, "mps", None) and torch.backends.mps.is_available()):
+        raise RuntimeError("MPS is not available")
+    return torch.device("mps")
+
+
+def configure_training_device(device: str = "cpu") -> dict[str, object]:
+    """Configure one-thread float32 execution on the requested device."""
+
+    if device == "cpu":
+        return configure_deterministic_cpu()
+    resolved = resolve_training_device(device)
+    torch.set_num_threads(1)
+    torch.manual_seed(0)
+    try:
+        torch.use_deterministic_algorithms(True)
+    except Exception as exc:  # pragma: no cover - depends on the installed build
+        raise RuntimeError(f"deterministic MPS execution is unavailable: {exc}") from exc
+    return {
+        "device": str(resolved),
+        "precision": "float32",
+        "torch_threads": 1,
+        "deterministic_algorithms": True,
+        "deterministic_failure": None,
+        "mps_available": True,
+        "mps_fallback_enabled": False,
+        "cuda_available": bool(torch.cuda.is_available()),
+    }
+
+
+def synchronize_device(device: str | torch.device) -> None:
+    resolved = torch.device(device)
+    if resolved.type == "mps":
+        torch.mps.synchronize()
+
+
+def _place_batch(
+    inputs: torch.Tensor,
+    targets: torch.Tensor,
+    weights: torch.Tensor,
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    if device.type == "cpu":
+        return inputs, targets, weights
+    return inputs.to(device), targets.to(device), weights.to(device)
+
+
 def initialize_model(seed: int) -> CompactSpatialCNN:
     torch.manual_seed(seed)
     model = CompactSpatialCNN()
@@ -165,14 +223,18 @@ def fit_spatial_cnn(
     seed: int,
     initial_model: CompactSpatialCNN | None = None,
     epoch_orders: Sequence[Sequence[str]] | None = None,
+    device: str = "cpu",
 ) -> FitResult:
     keys = sorted(signed_by_key)
     if set(keys) != set(labels) or set(keys) != set(weights):
         raise ValueError("fitting tensors, labels and weights must share the same keys")
     if any(weight <= 0.0 or not math.isfinite(weight) for weight in weights.values()):
         raise ValueError("fitting weights must be positive and finite")
+    resolved = resolve_training_device(device)
     model = initialize_model(seed) if initial_model is None else clone_model(initial_model)
     init_sha256 = state_dict_sha256(model)
+    if resolved.type != "cpu":
+        model.to(resolved)
     orders = (
         epoch_permutations(keys, seed=seed)
         if epoch_orders is None
@@ -211,6 +273,7 @@ def fit_spatial_cnn(
                 [float(weights[key]) for key in batch_keys],
                 dtype=torch.float32,
             )
+            inputs, targets, batch_weights = _place_batch(inputs, targets, batch_weights, resolved)
             optimizer.zero_grad(set_to_none=True)
             logits = model(inputs)
             per_example = loss_fn(logits, targets)
@@ -223,7 +286,8 @@ def fit_spatial_cnn(
                     finite_gradients = False
                     raise RuntimeError("nonfinite training gradient")
             optimizer.step()
-            epoch_loss += float(loss.detach()) * len(batch_keys)
+            detached = loss.detach()
+            epoch_loss += float(detached.cpu() if detached.device.type != "cpu" else detached) * len(batch_keys)
             epoch_examples += len(batch_keys)
             n_batches += 1
         history.append(
@@ -234,6 +298,8 @@ def fit_spatial_cnn(
                 "finite_gradients": finite_gradients,
             }
         )
+    if resolved.type != "cpu":
+        model.to("cpu")
     model.eval()
     return FitResult(
         model=model,
@@ -252,19 +318,29 @@ def predict_probabilities(
     *,
     method: str,
     batch_size: int = BATCH_SIZE,
+    device: str = "cpu",
 ) -> dict[str, float]:
+    resolved = resolve_training_device(device)
     model.eval()
+    if resolved.type != "cpu":
+        model.to(resolved)
     probabilities: dict[str, float] = {}
-    with torch.no_grad():
-        for start in range(0, len(keys), batch_size):
-            batch_keys = list(keys[start : start + batch_size])
-            inputs = torch.from_numpy(
-                tensors_for_method(signed_by_key, batch_keys, method=method)
-            )
-            logits = model(inputs)
-            values = torch.sigmoid(logits).cpu().numpy()
-            for key, value in zip(batch_keys, values, strict=True):
-                probabilities[key] = float(value)
+    try:
+        with torch.no_grad():
+            for start in range(0, len(keys), batch_size):
+                batch_keys = list(keys[start : start + batch_size])
+                inputs = torch.from_numpy(
+                    tensors_for_method(signed_by_key, batch_keys, method=method)
+                )
+                if resolved.type != "cpu":
+                    inputs = inputs.to(resolved)
+                logits = model(inputs)
+                values = torch.sigmoid(logits).cpu().numpy()
+                for key, value in zip(batch_keys, values, strict=True):
+                    probabilities[key] = float(value)
+    finally:
+        if resolved.type != "cpu":
+            model.to("cpu")
     return probabilities
 
 
