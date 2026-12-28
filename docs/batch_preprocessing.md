@@ -99,9 +99,18 @@ Use `--strategy equal_views` for the other plan and `--workers 0` for in-process
 
 The adapter runs the same worker as a Modal Function on a CPU-only Debian slim image with hash-pinned NumPy and Pillow and an explicit list of source modules. A version 2 Volume stores the staged bundle and attempt outputs. The scheduler carries only task descriptors and receipts. Each container reloads the Volume before reading and commits before returning. The local coordinator exports attempts and validates them.
 
-Remote settings are limited to four containers, one task per container, no warm pool, a 300 s task timeout and at most two application retries. Integrity failures are not retried. Modal can still restart work outside that limit after preemption, container crashes and internal platform failures. Unique attempt directories make those restarts safe.
+Remote settings are limited to four containers, one active input per container, no warm pool, a 300 s task timeout and at most two application retries. Integrity failures are not retried. Modal can still restart work outside that limit after preemption, container crashes and internal platform failures. Unique attempt directories make those restarts safe.
 
-Remote execution has not been performed. Offline checks cover the stand-in client, CLI argument binding and a static comparison with the Modal 1.7.1 source. Importing and constructing the real client remains untested here.
+A bounded CPU pilot used the original 2,347-key balanced plan. Staging uploaded 221 allowlisted files, 3,622,074 bytes, to a private version 2 Volume. A one-task Linux compatibility check on 98 keys matched the local reference run exactly. Fresh one-container and four-container arms each wrote 154,448,948 bytes and matched the frozen cache exactly for all 2,347 keys, in original order. Both arms produced content fingerprint `a3c7428db15dba566382c77ea43f85ce22b00611695ee77efb422ced8e12fb2b`. Receipt overlap was 1 and 4. Worker peak RSS stayed near 0.16 GiB. No attempt was incomplete or duplicated. Each ephemeral app stopped after its step.
+
+| Step | Wall time (s) | Notes |
+|---|---:|---|
+| Staging and Volume verification | 274 | First upload of the reviewed bundle |
+| Compatibility, task 0 | 241 | Includes Volume verification and image setup |
+| Balanced plan, one container | 537 | Coordinator execution 327 s; comparison 0.45 s |
+| Balanced plan, four containers | 359 | Coordinator execution 151 s; comparison 0.42 s |
+
+Wall times include repeated verification of the staged Volume. The one-container receipt span was 221 s. The four-container receipt span was 62 s. Environment billing later reported `$0.0125` of metered usage and `$0` billed. Those figures can lag the resource report and are not a substitute for the Usage & Billing page.
 
 ### Operator sequence
 
@@ -148,7 +157,7 @@ uv run python -m pose_verification.cli.preprocess_tensors compare \
   --run-dir "$OUT/arm-four" --reference-dir "$REF"
 ```
 
-`--authorize-remote` must be `VOLUME:` plus the first 12 characters of the bundle fingerprint. `--volume` is the Volume name. `--remote-run` is the Volume prefix under `runs/`. `--run-dir` is the local export directory. `--reference-run` is a completed local run of the same plan. `--compatibility` is the receipt written to the compatibility `--run-dir`. Pass `--environment` on every remote command when the Volume is not in the default environment. Compatibility uses one container. Each full arm needs a fresh `--run-dir` and `--remote-run`; neither may reuse the compatibility directory or the other arm. After both comparisons, record observed worker overlap from each run log, record billing separately, and delete the private Volume with `modal volume delete`.
+`--authorize-remote` must be `VOLUME:` plus the first 12 characters of the bundle fingerprint. `--volume` is the Volume name. `--remote-run` is the Volume prefix under `runs/`. `--run-dir` is the local export directory. `--reference-run` is a completed local run of the same plan. `--compatibility` is the receipt written to the compatibility `--run-dir`. Pass `--environment` on every remote command when the Volume is not in the default environment. The recorded pilot used `--environment main`. Compatibility uses one container. Each full arm needs a fresh `--run-dir` and `--remote-run`; neither may reuse the compatibility directory or the other arm. After both comparisons, record observed worker overlap from each run log, record billing separately, and delete the private Volume with `modal volume delete` when cleanup is authorized.
 
 ## Limitations
 
@@ -156,5 +165,6 @@ uv run python -m pose_verification.cli.preprocess_tensors compare \
 - Input files were likely in the operating system cache after the first rerun.
 - Bundle preparation holds the selected crops in memory.
 - The lazy reader opens a file for each tensor access.
-- Cross-platform equality on Linux is unverified.
-- The real Modal 1.7.1 client was not imported or executed.
+- Remote wall times include repeated verification of the staged Volume.
+- Worker receipts record `hostname:pid`. Every container in the recorded pilot reported `modal:2`, so overlap comes from receipt timestamps and live container lists.
+- Billing summaries can lag completed apps.
