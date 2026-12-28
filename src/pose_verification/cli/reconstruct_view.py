@@ -36,6 +36,11 @@ from pose_verification.evaluation.handoffs import (
 )
 from pose_verification.evaluation.labels import TOLERANCES, label_candidate
 from pose_verification.evaluation.overlay import write_candidate_overlay
+from pose_verification.evaluation.evidence_cache import (
+    encode_candidate_map,
+    verify_cached_candidate,
+    write_view_cache,
+)
 from pose_verification.evaluation.support import (
     evidence_maps,
     score_rendered_support,
@@ -134,6 +139,7 @@ def reconstruct_observation(
     annotations_world=None,
     view_listed: bool | None = None,
     refuse_overwrite: bool = True,
+    cache_evidence: bool = False,
 ) -> dict[str, object]:
     if ppf_policy not in PPF_POLICIES:
         raise ValueError(f"unknown PPF policy: {ppf_policy}")
@@ -178,15 +184,21 @@ def reconstruct_observation(
             scene_view.intrinsics,
             family="annotation",
         )
-        prediction_alignment = verify_object_to_world_convention(
-            scene_view.mesh,
-            scene_view.camera_pose_world,
-            stored_predictions,
-            scene_view.depth,
-            scene_view.intrinsics,
-            pose_check=prediction_check,
-            family="prediction",
-        )
+        valid_predictions = [
+            pose.matrix for pose in scene_view.predictions_world if pose.check.valid
+        ]
+        if valid_predictions:
+            prediction_alignment = verify_object_to_world_convention(
+                scene_view.mesh,
+                scene_view.camera_pose_world,
+                valid_predictions,
+                scene_view.depth,
+                scene_view.intrinsics,
+                pose_check=prediction_check,
+                family="prediction",
+            )
+        else:
+            prediction_alignment = []
     else:
         alignment = []
         prediction_alignment = []
@@ -249,6 +261,8 @@ def reconstruct_observation(
         rendered_by_index[prediction.index0] = rendered
         if rendered is not None:
             evidence_by_index[prediction.index0] = evidence_maps(scene_view.depth, rendered)
+        elif cache_evidence:
+            evidence_by_index[prediction.index0] = None
         candidate_rows.append(
             _candidate_row(
                 view_key=view_key,
@@ -435,6 +449,36 @@ def reconstruct_observation(
     decisions["identity_always_forward_10pct"] = identity_always.outcome
     label_s = time.perf_counter() - label_started
 
+    cache_started = time.perf_counter()
+    if cache_evidence:
+        cached_maps = []
+        native_shape = scene_view.depth.depth_mm.shape
+        for row, prediction in zip(candidate_rows, scene_view.predictions_world, strict=True):
+            evidence = evidence_by_index.get(prediction.index0)
+            cached = encode_candidate_map(
+                candidate_key=str(row["candidate_key"]),
+                evidence=evidence,
+                native_shape=native_shape,
+                valid_transform=bool(prediction.check.valid),
+            )
+            support_counts = None
+            if prediction.check.valid:
+                support_counts = {
+                    "silhouette_pixels": int(row["silhouette_pixels"]),
+                    "agreement": int(row["agreement"]),
+                    "nearer": int(row["nearer"]),
+                    "farther": int(row["farther"]),
+                    "missing": int(row["missing"]),
+                }
+            verify_cached_candidate(cached, evidence, support_counts)
+            cached_maps.append(cached)
+        write_view_cache(
+            output_dir / "evidence.npz",
+            cached_maps,
+            native_shape=native_shape,
+        )
+    cache_s = time.perf_counter() - cache_started
+
     write_started = time.perf_counter()
     _write_csv(output_dir / "references.csv", reference_rows)
     (output_dir / "decisions.json").write_text(
@@ -542,6 +586,7 @@ def reconstruct_observation(
             "isolated_render_and_evidence": render_s,
             "selection": select_s,
             "reference_labels": label_s,
+            "evidence_cache": cache_s,
             "write": write_s,
         },
         "empty_predictions": len(scene_view.predictions_world) == 0,

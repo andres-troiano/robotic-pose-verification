@@ -93,6 +93,94 @@ def development_view_inventory() -> list[ViewSpec]:
     return views
 
 
+def parse_listed_view_ids(path: Path) -> list[int]:
+    """Read source view identifiers from a scene list, independent of predictions."""
+
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"unreadable view list: {path}") from exc
+    view_ids: list[int] = []
+    seen: set[int] = set()
+    for raw in lines:
+        label = raw.strip()
+        if not label:
+            continue
+        if not label.startswith("view_"):
+            raise ValueError(f"unrecognized view label {label!r} in {path}")
+        suffix = label.split("_", 1)[1]
+        if not suffix.isdigit():
+            raise ValueError(f"unrecognized view label {label!r} in {path}")
+        view_id = int(suffix)
+        if view_id in seen:
+            raise ValueError(f"duplicate view {view_id} in {path}")
+        seen.add(view_id)
+        view_ids.append(view_id)
+    if not view_ids:
+        raise ValueError(f"view list is empty: {path}")
+    return view_ids
+
+
+def listed_development_inventory(root: Path) -> list[ViewSpec]:
+    """Enumerate all listed development views from local scene lists."""
+
+    views: list[ViewSpec] = []
+    for category in ("tube_fitting", "zigzag"):
+        spec = CATEGORIES[category]
+        for scene in PILOT_SCENES:
+            list_path = root / spec.folder / f"Scene_{scene}" / PILOT_SENSOR / "list.txt"
+            for view_id in parse_listed_view_ids(list_path):
+                views.append(
+                    ViewSpec(
+                        category=category,
+                        scene=scene,
+                        sensor=PILOT_SENSOR,
+                        generator=PILOT_GENERATOR,
+                        view=view_id,
+                    )
+                )
+    keys = [view.view_key for view in views]
+    if len(keys) != len(set(keys)):
+        raise ValueError("listed development inventory contains duplicate view keys")
+    return views
+
+
+def smoke_additional_views(inventory: list[ViewSpec]) -> list[ViewSpec]:
+    """Select one non-10 view per scene by cycling low, middle and high positions."""
+
+    selected: list[ViewSpec] = []
+    positions = ("low", "middle", "high")
+    grouped: dict[tuple[str, int], list[ViewSpec]] = {}
+    for view in inventory:
+        grouped.setdefault((view.category, view.scene), []).append(view)
+    scene_order = [
+        (category, scene)
+        for category in ("tube_fitting", "zigzag")
+        for scene in PILOT_SCENES
+    ]
+    for index, key in enumerate(scene_order):
+        scene_views = grouped.get(key, [])
+        candidates = sorted(
+            (view for view in scene_views if view.view != PILOT_VIEW),
+            key=lambda item: item.view,
+        )
+        if not candidates:
+            raise ValueError(f"no additional listed view for {key}")
+        position = positions[index % 3]
+        if position == "low":
+            chosen = candidates[0]
+        elif position == "high":
+            chosen = candidates[-1]
+        else:
+            chosen = candidates[len(candidates) // 2]
+        selected.append(chosen)
+    return selected
+
+
+def shard_dir(output_dir: Path, view: ViewSpec) -> Path:
+    return output_dir / view.category / f"scene_{view.scene}" / f"view_{view.view}"
+
+
 def view_paths(root: Path, view: ViewSpec) -> ViewPaths:
     spec = view.spec
     scene_root = root / spec.folder / f"Scene_{view.scene}"

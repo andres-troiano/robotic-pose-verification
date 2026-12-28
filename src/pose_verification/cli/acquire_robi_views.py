@@ -39,6 +39,21 @@ SCENE_DOWNLOADS = {
     "tube_fitting": (TUBE_DOWNLOAD, TUBE_URL),
     "zigzag": (ZIGZAG_DOWNLOAD, ZIGZAG_URL),
 }
+LOCAL_ARCHIVES = {
+    "tube_fitting": "Tube_fitting.zip",
+    "zigzag": "Zigzag.zip",
+    "baseline": "Baseline_results.zip",
+}
+EXPECTED_ARCHIVE_BYTES = {
+    "tube_fitting": 3846339047,
+    "zigzag": 3994906786,
+    "baseline": 182785489,
+}
+EXPECTED_ARCHIVE_ROOTS = {
+    "tube_fitting": "Tube_fitting/",
+    "zigzag": "Zigzag/",
+    "baseline": "Baseline_results/",
+}
 
 
 def main(argv: list[str] | None = None) -> int:

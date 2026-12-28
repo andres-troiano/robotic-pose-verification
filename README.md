@@ -14,7 +14,7 @@ A geometrically valid prediction agrees with a reference placement under a defin
 
 ## Implementation status
 
-The package can replay one support-based decision per view from a local derived proposal table, and it can reconstruct original ROBI views from local CAD, ordinary depth, calibration and PPF inputs. New reconstructions admit a PPF transform when it is finite, homogeneous, positively oriented and close to orthogonal in float64. A determinant away from 1 is recorded as a diagnostic flag. Model fitting and calibrated scoring are not implemented yet.
+The package can replay one support-based decision per view from a local derived proposal table, and it can reconstruct original ROBI views from local CAD, ordinary depth, calibration and PPF inputs. New reconstructions admit a PPF transform when it is finite, homogeneous, positively oriented and close to orthogonal in float64. A determinant away from 1 is recorded as a diagnostic flag. The development reconstruction can process every listed Ensenso view of Tube fitting and Zigzag, resume verified shards and cache cropped evidence maps. A listed view whose camera pose fails the strict rigid-transform check is excluded and recorded. Model fitting and calibrated scoring are not implemented yet.
 
 ## Setup
 
@@ -94,6 +94,56 @@ uv run python -m pose_verification.cli.compare_pilot_views \
   --pilot-csv data/pilot/ROBI_pilot_labels.csv \
   --output artifacts/geometry/development_views/pilot_comparison.json
 ```
+
+## Full development reconstruction
+
+Listed views are enumerated from each scene `list.txt`, independently of prediction files. Acquisition writes a separate manifest and reuses verified local files.
+
+To extract without network access, place the official archives at:
+
+- `data/robi/archives/Tube_fitting.zip`
+- `data/robi/archives/Zigzag.zip`
+- `data/robi/archives/Baseline_results.zip`
+- `data/robi/archives/_CAD_models.zip` when the CAD meshes are not already under `data/robi/cad/`
+
+The pinned Ensenso calibration must already be present at `data/robi/toolkit/cam/Ensenso_DEPTH.yml`. Local mode reads the ZIP files directly, checks archive size and identity, verifies member CRCs, records SHA-256 hashes and extracts only the required development members. Missing scene lists are taken from the same archives before the inventory is enumerated.
+
+```bash
+uv run python -m pose_verification.cli.acquire_development --root data/robi --mode local
+```
+
+`--mode remote` keeps the HTTP Range reader. The default `--mode auto` uses a local archive when that file is present and otherwise reads the remote ZIP. Local mode uses the local archives exclusively.
+
+Offline reconstruction is resumable. The first run writes a new output directory. Pass `--resume` to skip only verified complete or excluded shards:
+
+```bash
+uv run python -m pose_verification.cli.reconstruct_development \
+  --root data/robi \
+  --output-dir artifacts/geometry/development
+
+uv run python -m pose_verification.cli.reconstruct_development \
+  --root data/robi \
+  --output-dir artifacts/geometry/development \
+  --resume
+```
+
+Camera and annotation checks keep the historical strict predicate. A view whose camera pose fails that check is written as an exclusion and omitted from the scored ledgers. Tolerances are not relaxed and matrices are not repaired.
+
+Full alignment diagnostics and aggregation are separate:
+
+```bash
+uv run python -m pose_verification.cli.diagnose_development \
+  --root data/robi \
+  --run-dir artifacts/geometry/development \
+  --output-dir artifacts/geometry/development_diagnostics \
+  --resume
+
+uv run python -m pose_verification.cli.summarize_development \
+  --root data/robi \
+  --run-dir artifacts/geometry/development \
+  --output artifacts/geometry/development/summary.json
+```
+
 
 ## Project map
 
