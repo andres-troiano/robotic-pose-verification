@@ -14,7 +14,7 @@ A geometrically valid prediction agrees with a reference placement under a defin
 
 ## Implementation status
 
-The package can replay one support-based decision per view from a local derived proposal table, and it can reconstruct original ROBI views from local CAD, ordinary depth, calibration and PPF inputs. New reconstructions admit a PPF transform when it is finite, homogeneous, positively oriented and close to orthogonal in float64. A determinant away from 1 is recorded as a diagnostic flag. The development reconstruction can process every listed Ensenso view of Tube fitting and Zigzag, resume verified shards and cache cropped evidence maps. Historical M1.5 commands keep the strict camera predicate. New experiments, including the first development baselines, name the Gram camera policy explicitly. Constant, isotonic geometric-support and fraction-logistic baselines can be fit on one development category and scored on the other. CNN training is not implemented.
+The package can replay one support-based decision per view from a local derived proposal table, and it can reconstruct original ROBI views from local CAD, ordinary depth, calibration and PPF inputs. New reconstructions admit a PPF transform when it is finite, homogeneous, positively oriented and close to orthogonal in float64. A determinant away from 1 is recorded as a diagnostic flag. The development reconstruction can process every listed Ensenso view of Tube fitting and Zigzag, resume verified shards and cache cropped evidence maps. Historical M1.5 commands keep the strict camera predicate. New experiments, including the first development baselines, name the Gram camera policy explicitly. Constant, isotonic geometric-support and fraction-logistic baselines can be fit on one development category and scored on the other. Paired signed and unsigned convolutional verifiers can be trained on the same split from pooled evidence maps.
 
 ## Setup
 
@@ -183,6 +183,20 @@ uv run python -m pose_verification.cli.run_development_baselines \
 
 The command writes the locked comparison before fitting, trains on all scenes of one development category, freezes predictions and handoff decisions, and only then joins target labels. Constant prevalence, isotonic geometric support and L2 fraction-logistic models are exploratory on Tube fitting and Zigzag. The other five categories are not opened.
 
+## Paired spatial verifiers
+
+After the baseline comparison is frozen, lock and run the signed and unsigned convolutional comparison:
+
+```bash
+uv run python -m pose_verification.cli.run_development_spatial \
+  --cohort-dir artifacts/geometry/development_gram_cohort \
+  --baseline-dir artifacts/models/development_baselines \
+  --camera-policy gram \
+  --output-dir artifacts/models/development_spatial
+```
+
+The command verifies the frozen baseline artifacts, writes a locked recipe, caches one signed 64 × 64 representation, trains paired models from scratch and freezes predictions before target labels are joined. Unsigned maps are derived from the signed tensors. The other five categories are not opened.
+
 ## Project map
 
 - `src/pose_verification/datasets/` — derived tables and original ROBI scene inputs
@@ -190,7 +204,7 @@ The command writes the locked comparison before fitting, trains on all scenes of
 - `src/pose_verification/rendering/` — CPU depth rendering
 - `src/pose_verification/decisions/` — ranking and abstention
 - `src/pose_verification/evaluation/` — labels, support, displacement and handoff outcomes
-- `src/pose_verification/models/` — development baselines over measured evidence fractions
+- `src/pose_verification/models/` — development baselines and compact spatial verifiers
 - `src/pose_verification/cli/` — command-line orchestration
 - `tests/` — public tests
 - `AGENTS.md` — contributor conventions
