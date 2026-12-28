@@ -10,6 +10,7 @@ import numpy as np
 from pose_verification.geometry.camera import DepthMap, CameraIntrinsics
 from pose_verification.geometry.mesh import TriangleMesh
 from pose_verification.geometry.transforms import (
+    CAMERA_POLICY_STRICT,
     TransformCheck,
     check_rigid_transform,
     invert_rigid,
@@ -40,6 +41,7 @@ def annotation_alignment(
     invert_object: bool,
     name: str,
     pose_check: PoseChecker = check_rigid_transform,
+    camera_policy: str = CAMERA_POLICY_STRICT,
 ) -> AlignmentStats:
     camera_poses = []
     for stored in stored_annotation_poses:
@@ -57,7 +59,11 @@ def annotation_alignment(
             if not check_rigid_transform(object_to_world).valid:
                 continue
             object_to_world = invert_rigid(object_to_world)
-        camera_poses.append(object_to_camera(camera_pose_world, object_to_world))
+        camera_poses.append(
+            object_to_camera(
+                camera_pose_world, object_to_world, camera_policy=camera_policy
+            )
+        )
     rendered = render_instances(mesh, camera_poses, intrinsics)
     overlap = rendered.silhouette & measured.valid_mask
     valid_overlap = int(overlap.sum())
@@ -81,6 +87,7 @@ def choose_object_to_world_convention(
     intrinsics: CameraIntrinsics,
     *,
     pose_check: PoseChecker = check_rigid_transform,
+    camera_policy: str = CAMERA_POLICY_STRICT,
 ) -> tuple[bool, list[AlignmentStats]]:
     candidates = []
     for stored_is_object_to_world in (True, False):
@@ -98,6 +105,7 @@ def choose_object_to_world_convention(
                 else "stored_as_world_to_object"
             ),
             pose_check=pose_check,
+            camera_policy=camera_policy,
         )
         inverted = annotation_alignment(
             mesh,
@@ -109,6 +117,7 @@ def choose_object_to_world_convention(
             invert_object=True,
             name=stats.name + "_inverted_object",
             pose_check=pose_check,
+            camera_policy=camera_policy,
         )
         candidates.append((stored_is_object_to_world, stats, inverted))
     scored = []
@@ -141,6 +150,7 @@ def verify_object_to_world_convention(
     *,
     pose_check: PoseChecker = check_rigid_transform,
     family: str,
+    camera_policy: str = CAMERA_POLICY_STRICT,
 ) -> list[AlignmentStats]:
     """Confirm the verified object-to-world mapping and fail if it does not hold."""
 
@@ -153,6 +163,7 @@ def verify_object_to_world_convention(
         measured,
         intrinsics,
         pose_check=pose_check,
+        camera_policy=camera_policy,
     )
     if chosen != VERIFIED_OBJECT_TO_WORLD:
         raise ValueError(

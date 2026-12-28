@@ -7,6 +7,10 @@ from collections.abc import Sequence
 import csv
 from pathlib import Path
 
+from pose_verification.evaluation.eligibility import (
+    candidate_is_evaluation_weighted,
+    candidate_is_rank_eligible,
+)
 from pose_verification.evaluation.handoffs import (
     ABSTENTION_WITHOUT_VALID_OPTION,
     AVOIDABLE_ABSTENTION,
@@ -57,6 +61,7 @@ def summarize_development_run(
     view_category = {row["view_key"]: row["category"] for row in views}
     view_scene = {row["view_key"]: int(row["scene"]) for row in views}
     references_by_key = {row["candidate_key"]: row for row in references}
+    _assert_invalid_rows_cannot_win(candidates, views)
     counts = _count_ledger(candidates, references_by_key)
     availability = {}
     decisions = {}
@@ -87,6 +92,25 @@ def summarize_development_run(
             for row in candidates
             if row.get("unit_determinant_flag") == "True"
         ],
+        "determinant_flag_admission": {
+            "flagged": [
+                row["candidate_key"]
+                for row in candidates
+                if row.get("unit_determinant_flag") == "True"
+            ],
+            "admitted": [
+                row["candidate_key"]
+                for row in candidates
+                if row.get("unit_determinant_flag") == "True"
+                and row.get("valid_transform") == "True"
+            ],
+            "rejected": [
+                row["candidate_key"]
+                for row in candidates
+                if row.get("unit_determinant_flag") == "True"
+                and row.get("valid_transform") != "True"
+            ],
+        },
         "invalid_candidates": [
             {
                 "candidate_key": row["candidate_key"],
@@ -179,6 +203,31 @@ def _remaining_opportunity(candidates, references_by_key, views) -> dict[str, ob
         "low_evidence_winners": low_evidence_winners[:20],
         "n_low_evidence_winners": len(low_evidence_winners),
     }
+
+
+def _assert_invalid_rows_cannot_win(
+    candidates: Sequence[dict[str, str]],
+    views: Sequence[dict[str, str]],
+) -> None:
+    blocked = {
+        row["candidate_key"]
+        for row in candidates
+        if not candidate_is_rank_eligible(row) and row.get("valid_transform") != "True"
+    }
+    winner_fields = (
+        "always_forward_winner",
+        "agreement_given_valid_winner",
+    )
+    for view in views:
+        for field in winner_fields:
+            winner = view.get(field) or ""
+            if winner and winner in blocked:
+                raise ValueError(f"invalid candidate {winner} entered {field}")
+    for row in candidates:
+        if row.get("valid_transform") != "True" and candidate_is_evaluation_weighted(row):
+            raise ValueError(
+                f"invalid candidate {row['candidate_key']} entered evaluation weights"
+            )
 
 
 def _count_ledger(candidates, references_by_key) -> dict[str, object]:

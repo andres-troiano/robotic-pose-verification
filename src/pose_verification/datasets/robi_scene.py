@@ -12,9 +12,11 @@ import numpy as np
 from pose_verification.geometry.camera import CameraIntrinsics, DepthMap, load_camera_yaml, load_depth_png
 from pose_verification.geometry.mesh import TriangleMesh, load_stl_mm
 from pose_verification.geometry.transforms import (
+    CAMERA_POLICY_STRICT,
     PPF_POLICY_ORIENTED,
     TransformCheck,
     as_matrix,
+    check_camera_transform,
     check_ppf_transform,
     check_rigid_transform,
 )
@@ -46,6 +48,7 @@ class SceneView:
     predictions_world: list[LoadedPose]
     view_listed: bool
     ppf_policy: str
+    camera_policy: str = CAMERA_POLICY_STRICT
 
 
 def load_pose_table(
@@ -110,6 +113,7 @@ def load_scene_view(
     intrinsics: CameraIntrinsics | None = None,
     annotations_world: list[LoadedPose] | None = None,
     view_listed: bool | None = None,
+    camera_policy: str = CAMERA_POLICY_STRICT,
 ) -> SceneView:
     loaded_intrinsics = load_camera_yaml(camera_path) if intrinsics is None else intrinsics
     if loaded_intrinsics.depth_unit_mm <= 0.0:
@@ -137,7 +141,7 @@ def load_scene_view(
         sensor=sensor,
         view=view,
         camera_pose_world=camera_pose,
-        camera_check=check_rigid_transform(camera_pose),
+        camera_check=check_camera_transform(camera_pose, camera_policy),
         depth=depth,
         intrinsics=loaded_intrinsics,
         mesh=loaded_mesh,
@@ -145,6 +149,7 @@ def load_scene_view(
         predictions_world=predictions,
         view_listed=listed,
         ppf_policy=ppf_policy,
+        camera_policy=camera_policy,
     )
 
 

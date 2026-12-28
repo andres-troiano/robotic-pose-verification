@@ -52,6 +52,42 @@ def test_resume_accepts_only_verified_complete_shards(tmp_path: Path) -> None:
     )
 
 
+def test_historical_shards_default_to_the_strict_camera_policy(tmp_path: Path) -> None:
+    shard = tmp_path / "historical"
+    _write_outputs(shard)
+    inputs = {"depth": "abc"}
+    write_completion_marker(
+        shard,
+        view_key="tube_fitting|1|Ensenso|PPF|10",
+        ppf_policy="oriented",
+        diagnostics="lean",
+        inputs=inputs,
+    )
+    payload = (shard / "COMPLETE.json").read_text(encoding="utf-8")
+    (shard / "COMPLETE.json").write_text(
+        payload.replace(',\n  "camera_policy": "strict"', ""),
+        encoding="utf-8",
+    )
+    assert shard_is_complete(
+        shard,
+        view_key="tube_fitting|1|Ensenso|PPF|10",
+        ppf_policy="oriented",
+        diagnostics="lean",
+        inputs=inputs,
+    )
+    assert (
+        shard_is_complete(
+            shard,
+            view_key="tube_fitting|1|Ensenso|PPF|10",
+            ppf_policy="oriented",
+            diagnostics="lean",
+            inputs=inputs,
+            camera_policy="gram",
+        )
+        is False
+    )
+
+
 def test_resume_skips_only_verified_shards(tmp_path: Path) -> None:
     finished = tmp_path / "finished"
     interrupted = tmp_path / "interrupted"

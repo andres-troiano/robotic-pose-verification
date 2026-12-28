@@ -33,7 +33,13 @@ from pose_verification.evaluation.shards import (
 )
 from pose_verification.geometry.camera import load_camera_yaml
 from pose_verification.geometry.mesh import load_stl_mm
-from pose_verification.geometry.transforms import PPF_POLICY_ORIENTED, check_rigid_transform
+from pose_verification.geometry.transforms import (
+    CAMERA_POLICIES,
+    CAMERA_POLICY_STRICT,
+    PPF_POLICY_ORIENTED,
+    camera_policy_record,
+    check_camera_transform,
+)
 
 M14_REFERENCE = Path("artifacts/geometry/performance/development_views")
 EXPECTED_INVENTORY = {
@@ -54,6 +60,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--smoke-only", action="store_true")
     parser.add_argument("--reference-dir", type=Path, default=M14_REFERENCE)
+    parser.add_argument(
+        "--camera-policy",
+        choices=CAMERA_POLICIES,
+        default=CAMERA_POLICY_STRICT,
+    )
+    parser.add_argument(
+        "--view-key",
+        action="append",
+        default=None,
+        help="Score only the named listed views. Repeat to select several keys.",
+    )
     args = parser.parse_args(argv)
 
     output_dir = args.output_dir
@@ -99,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     run_manifest = {
         "schema": "development_run_v1",
         "ppf_policy": PPF_POLICY_ORIENTED,
+        "camera_policy": camera_policy_record(args.camera_policy),
         "diagnostics": "lean",
         "tie_break_seed": 17,
         "n_views": len(inventory),
@@ -149,6 +167,13 @@ def main(argv: list[str] | None = None) -> int:
     ]
     if args.smoke_only:
         ordered = [view for view in ordered if view.view_key in smoke_set]
+    selected_keys = None if not args.view_key else set(args.view_key)
+    if selected_keys is not None:
+        unknown = sorted(selected_keys - {view.view_key for view in inventory})
+        if unknown:
+            print(f"unknown view keys: {unknown}", file=sys.stderr)
+            return 1
+        ordered = [view for view in inventory if view.view_key in selected_keys]
 
     completed = 0
     skipped = 0
@@ -174,6 +199,7 @@ def main(argv: list[str] | None = None) -> int:
             ppf_policy=PPF_POLICY_ORIENTED,
             diagnostics="lean",
             inputs=hashes,
+            camera_policy=args.camera_policy,
         ):
             skipped += 1
             completed += 1
@@ -186,7 +212,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             if shard.exists():
                 shutil.rmtree(shard)
-            camera_check = check_rigid_transform(load_camera_pose_only(paths.depth_meta))
+            camera_check = check_camera_transform(
+                load_camera_pose_only(paths.depth_meta), args.camera_policy
+            )
             if not camera_check.valid:
                 marker = write_exclusion_marker(
                     shard,
@@ -227,6 +255,7 @@ def main(argv: list[str] | None = None) -> int:
                 annotations_world=annotation_cache[scene_key],
                 view_listed=f"view_{view.view}" in view_list_cache[scene_key],
                 cache_evidence=True,
+                camera_policy=args.camera_policy,
             )
             write_completion_marker(
                 shard,
@@ -234,9 +263,12 @@ def main(argv: list[str] | None = None) -> int:
                 ppf_policy=PPF_POLICY_ORIENTED,
                 diagnostics="lean",
                 inputs=hashes,
+                camera_policy=args.camera_policy,
             )
             completed += 1
             _log(log_path, f"completed {view.view_key} ({completed}/{len(ordered)})")
+        if selected_keys is not None:
+            continue
         smoke_complete = all(
             (shard_dir(output_dir, smoke_view) / "COMPLETE.json").is_file()
             or (shard_dir(output_dir, smoke_view) / "EXCLUDED.json").is_file()
@@ -266,7 +298,9 @@ def main(argv: list[str] | None = None) -> int:
                 print("stored smoke comparison is not clean; refusing remaining views", file=sys.stderr)
                 return 1
 
-    if args.smoke_only or not (output_dir / "pilot_view_comparison.json").is_file():
+    if selected_keys is None and (
+        args.smoke_only or not (output_dir / "pilot_view_comparison.json").is_file()
+    ):
         comparison = _compare_pilot_views(output_dir, args.reference_dir)
         (output_dir / "pilot_view_comparison.json").write_text(
             json.dumps(comparison, indent=2) + "\n",
@@ -276,9 +310,14 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(comparison, indent=2), file=sys.stderr)
             return 1
 
-    scored_inventory = inventory if not args.smoke_only else [
-        view for view in inventory if view.view_key in smoke_set
-    ]
+    if selected_keys is not None:
+        scored_inventory = [view for view in inventory if view.view_key in selected_keys]
+    elif not args.smoke_only:
+        scored_inventory = inventory
+    else:
+        scored_inventory = [
+            view for view in inventory if view.view_key in smoke_set
+        ]
     scored_inventory = [
         view
         for view in scored_inventory

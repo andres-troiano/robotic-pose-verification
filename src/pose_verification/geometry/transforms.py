@@ -15,6 +15,9 @@ GRAM_RTOL = 0.0
 PPF_POLICY_ORIENTED = "oriented"
 PPF_POLICY_STRICT = "strict"
 PPF_POLICIES = (PPF_POLICY_ORIENTED, PPF_POLICY_STRICT)
+CAMERA_POLICY_STRICT = "strict"
+CAMERA_POLICY_GRAM = "gram"
+CAMERA_POLICIES = (CAMERA_POLICY_STRICT, CAMERA_POLICY_GRAM)
 
 
 @dataclass(frozen=True)
@@ -258,17 +261,68 @@ def ppf_policy_record(policy: str) -> dict[str, object]:
     }
 
 
-def invert_rigid(matrix: np.ndarray) -> np.ndarray:
-    matrix = require_transform_matrix(matrix)
-    check = check_rigid_transform(matrix)
-    if not check.valid:
-        raise ValueError(f"cannot invert invalid transform: {check.reasons}")
+def check_camera_transform(
+    matrix: np.ndarray,
+    policy: str = CAMERA_POLICY_STRICT,
+) -> TransformCheck:
+    """Validate one camera pose under the named camera policy."""
+
+    if policy == CAMERA_POLICY_STRICT:
+        return check_rigid_transform(matrix)
+    if policy == CAMERA_POLICY_GRAM:
+        return check_oriented_transform(matrix)
+    raise ValueError(f"unknown camera policy: {policy}")
+
+
+def camera_policy_record(policy: str) -> dict[str, object]:
+    """Describe the recorded camera predicate."""
+
+    if policy not in CAMERA_POLICIES:
+        raise ValueError(f"unknown camera policy: {policy}")
+    if policy == CAMERA_POLICY_STRICT:
+        record = ppf_policy_record(PPF_POLICY_STRICT)
+        record["name"] = CAMERA_POLICY_STRICT
+        record["inverse"] = "transpose after the strict camera check"
+        return record
+    record = ppf_policy_record(PPF_POLICY_ORIENTED)
+    record["name"] = CAMERA_POLICY_GRAM
+    record["inverse"] = "transpose after the Gram camera check"
+    return record
+
+
+def _transpose_rigid_inverse(matrix: np.ndarray) -> np.ndarray:
     rotation = matrix[:3, :3]
     translation = matrix[:3, 3]
     inverse = np.eye(4, dtype=np.float64)
     inverse[:3, :3] = rotation.T
     inverse[:3, 3] = -rotation.T @ translation
     return inverse
+
+
+def invert_rigid(matrix: np.ndarray) -> np.ndarray:
+    matrix = require_transform_matrix(matrix)
+    check = check_rigid_transform(matrix)
+    if not check.valid:
+        raise ValueError(f"cannot invert invalid transform: {check.reasons}")
+    return _transpose_rigid_inverse(matrix)
+
+
+def invert_camera_pose(
+    matrix: np.ndarray,
+    policy: str = CAMERA_POLICY_STRICT,
+) -> np.ndarray:
+    """Invert a camera pose with the historical transpose arithmetic.
+
+    The inverse validator for generic rigid transforms remains `invert_rigid`.
+    Camera inversion uses the same transpose formula after the named camera
+    check. SVD projection is not applied.
+    """
+
+    matrix = require_transform_matrix(matrix)
+    check = check_camera_transform(matrix, policy)
+    if not check.valid:
+        raise ValueError(f"cannot invert invalid camera transform: {check.reasons}")
+    return _transpose_rigid_inverse(matrix)
 
 
 def compose(left: np.ndarray, right: np.ndarray) -> np.ndarray:
@@ -286,7 +340,8 @@ def transform_points(matrix: np.ndarray, points: np.ndarray) -> np.ndarray:
 def object_to_camera(
     camera_pose_world: np.ndarray,
     object_pose_world: np.ndarray,
+    camera_policy: str = CAMERA_POLICY_STRICT,
 ) -> np.ndarray:
     """Map object points into the camera using inverse(camera pose) @ object placement."""
 
-    return invert_rigid(camera_pose_world) @ object_pose_world
+    return invert_camera_pose(camera_pose_world, camera_policy) @ object_pose_world

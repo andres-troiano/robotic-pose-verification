@@ -25,6 +25,7 @@ def write_completion_marker(
     ppf_policy: str,
     diagnostics: str,
     inputs: dict[str, str],
+    camera_policy: str = "strict",
 ) -> dict[str, object]:
     outputs = {}
     for name in REQUIRED_OUTPUTS:
@@ -36,6 +37,7 @@ def write_completion_marker(
         "schema": SHARD_SCHEMA,
         "view_key": view_key,
         "ppf_policy": ppf_policy,
+        "camera_policy": camera_policy,
         "diagnostics": diagnostics,
         "inputs": inputs,
         "outputs": outputs,
@@ -53,6 +55,7 @@ def shard_is_complete(
     ppf_policy: str,
     diagnostics: str,
     inputs: dict[str, str],
+    camera_policy: str = "strict",
 ) -> bool:
     marker = shard_dir / "COMPLETE.json"
     if not marker.is_file():
@@ -63,6 +66,10 @@ def shard_is_complete(
     if payload.get("view_key") != view_key:
         return False
     if payload.get("ppf_policy") != ppf_policy or payload.get("diagnostics") != diagnostics:
+        return False
+    # Historical shards omitted camera_policy and used the strict predicate.
+    recorded_camera_policy = payload.get("camera_policy", "strict")
+    if recorded_camera_policy != camera_policy:
         return False
     if payload.get("inputs") != inputs:
         return False

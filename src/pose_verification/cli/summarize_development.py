@@ -28,7 +28,12 @@ from pose_verification.evaluation.evidence_cache import (
     restore_native_maps,
 )
 from pose_verification.evaluation.support import evidence_maps
-from pose_verification.geometry.transforms import PPF_POLICY_ORIENTED, object_to_camera
+from pose_verification.geometry.transforms import (
+    CAMERA_POLICIES,
+    CAMERA_POLICY_STRICT,
+    PPF_POLICY_ORIENTED,
+    object_to_camera,
+)
 from pose_verification.rendering.depth import render_depth
 
 
@@ -37,14 +42,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--run-dir", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument(
+        "--camera-policy",
+        choices=CAMERA_POLICIES,
+        default=None,
+        help="Camera policy used to re-render pixel samples. Defaults to the run manifest.",
+    )
     args = parser.parse_args(argv)
 
+    camera_policy = _camera_policy(args.run_dir, args.camera_policy)
     candidates, references, views = load_run_tables(args.run_dir)
     summary = summarize_development_run(candidates, references, views)
+    summary["camera_policy"] = camera_policy
     exclusions_path = args.run_dir / "exclusions.json"
     if exclusions_path.is_file():
         summary["exclusions"] = json.loads(exclusions_path.read_text(encoding="utf-8"))
-    cache_report = _reconcile_cache(args.root, args.run_dir, candidates)
+    cache_report = _reconcile_cache(args.root, args.run_dir, candidates, camera_policy)
     summary["cache"] = cache_report
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
@@ -52,7 +65,26 @@ def main(argv: list[str] | None = None) -> int:
     return 0 if cache_report["n_mismatches"] == 0 else 1
 
 
-def _reconcile_cache(root: Path, run_dir: Path, candidates: list[dict[str, str]]) -> dict[str, object]:
+def _camera_policy(run_dir: Path, requested: str | None) -> str:
+    if requested is not None:
+        return requested
+    manifest_path = run_dir / "run_manifest.json"
+    if manifest_path.is_file():
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        recorded = payload.get("camera_policy")
+        if isinstance(recorded, dict) and recorded.get("name") in CAMERA_POLICIES:
+            return str(recorded["name"])
+        if recorded in CAMERA_POLICIES:
+            return str(recorded)
+    return CAMERA_POLICY_STRICT
+
+
+def _reconcile_cache(
+    root: Path,
+    run_dir: Path,
+    candidates: list[dict[str, str]],
+    camera_policy: str,
+) -> dict[str, object]:
     by_view: dict[str, list[dict[str, str]]] = {}
     for row in candidates:
         by_view.setdefault(row["view_key"], []).append(row)
@@ -87,6 +119,20 @@ def _reconcile_cache(root: Path, run_dir: Path, candidates: list[dict[str, str]]
             if row["valid_transform"] != "True":
                 if item.status != "invalid_transform":
                     mismatches.append({"candidate_key": row["candidate_key"], "reason": "invalid status"})
+                elif item.crop is not None:
+                    mismatches.append(
+                        {
+                            "candidate_key": row["candidate_key"],
+                            "reason": "invalid candidate stored a crop",
+                        }
+                    )
+                elif any(counts.values()):
+                    mismatches.append(
+                        {
+                            "candidate_key": row["candidate_key"],
+                            "reason": "invalid placeholder counts are not zero",
+                        }
+                    )
                 continue
             expected = {
                 "silhouette_pixels": int(row["silhouette_pixels"]),
@@ -107,7 +153,7 @@ def _reconcile_cache(root: Path, run_dir: Path, candidates: list[dict[str, str]]
         sample_rows = [row for row in rows if row["candidate_key"] in sample_keys]
         if sample_rows:
             pixel_mismatches.extend(
-                _compare_sample_masks(root, view, cached, sample_rows)
+                _compare_sample_masks(root, view, cached, sample_rows, camera_policy)
             )
             n_pixel_checks += len(sample_rows)
     mismatches.extend(pixel_mismatches)
@@ -129,7 +175,7 @@ def _deterministic_sample(candidates: list[dict[str, str]]) -> set[str]:
     return selected
 
 
-def _compare_sample_masks(root, view, cached, rows) -> list[dict[str, object]]:
+def _compare_sample_masks(root, view, cached, rows, camera_policy: str) -> list[dict[str, object]]:
     paths = view_paths(root, view)
     scene_view = load_scene_view(
         cad_path=paths.cad,
@@ -144,6 +190,7 @@ def _compare_sample_masks(root, view, cached, rows) -> list[dict[str, object]]:
         sensor=view.sensor,
         view=view.view,
         ppf_policy=PPF_POLICY_ORIENTED,
+        camera_policy=camera_policy,
     )
     predictions = {
         pose.index0: pose
@@ -156,6 +203,7 @@ def _compare_sample_masks(root, view, cached, rows) -> list[dict[str, object]]:
         camera_pose = object_to_camera(
             scene_view.camera_pose_world,
             as_object_to_world(pose.matrix, VERIFIED_OBJECT_TO_WORLD),
+            camera_policy=camera_policy,
         )
         rendered = render_depth(scene_view.mesh, camera_pose, scene_view.intrinsics)
         evidence = evidence_maps(scene_view.depth, rendered)

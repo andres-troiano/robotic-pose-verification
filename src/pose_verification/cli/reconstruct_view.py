@@ -49,8 +49,11 @@ from pose_verification.geometry.camera import CameraIntrinsics
 from pose_verification.geometry.mesh import TriangleMesh
 from pose_verification.geometry.symmetry import axis_alignment_report, sixfold_local_y
 from pose_verification.geometry.transforms import (
+    CAMERA_POLICIES,
+    CAMERA_POLICY_STRICT,
     PPF_POLICIES,
     PPF_POLICY_ORIENTED,
+    camera_policy_record,
     check_ppf_transform,
     object_to_camera,
     ppf_policy_record,
@@ -89,6 +92,11 @@ def main(argv: list[str] | None = None) -> int:
         choices=DIAGNOSTIC_MODES,
         default="full",
     )
+    parser.add_argument(
+        "--camera-policy",
+        choices=CAMERA_POLICIES,
+        default=CAMERA_POLICY_STRICT,
+    )
     args = parser.parse_args(argv)
     if args.category not in CATEGORIES:
         print(f"unsupported category: {args.category}", file=sys.stderr)
@@ -111,6 +119,7 @@ def main(argv: list[str] | None = None) -> int:
         overlay_candidates=overlay,
         ppf_policy=args.ppf_policy,
         diagnostics=args.diagnostics,
+        camera_policy=args.camera_policy,
     )
     print(f"wrote {args.output_dir}")
     return 0
@@ -140,9 +149,12 @@ def reconstruct_observation(
     view_listed: bool | None = None,
     refuse_overwrite: bool = True,
     cache_evidence: bool = False,
+    camera_policy: str = CAMERA_POLICY_STRICT,
 ) -> dict[str, object]:
     if ppf_policy not in PPF_POLICIES:
         raise ValueError(f"unknown PPF policy: {ppf_policy}")
+    if camera_policy not in CAMERA_POLICIES:
+        raise ValueError(f"unknown camera policy: {camera_policy}")
     if diagnostics not in DIAGNOSTIC_MODES:
         raise ValueError(f"unknown diagnostics mode: {diagnostics}")
     _prepare_output_dir(output_dir, refuse_overwrite=refuse_overwrite)
@@ -167,6 +179,7 @@ def reconstruct_observation(
         intrinsics=intrinsics,
         annotations_world=annotations_world,
         view_listed=view_listed,
+        camera_policy=camera_policy,
     )
     _validate_loaded_view(scene_view, category=category, scene=scene, view=view)
     load_s = time.perf_counter() - load_started
@@ -183,6 +196,7 @@ def reconstruct_observation(
             scene_view.depth,
             scene_view.intrinsics,
             family="annotation",
+            camera_policy=camera_policy,
         )
         valid_predictions = [
             pose.matrix for pose in scene_view.predictions_world if pose.check.valid
@@ -196,6 +210,7 @@ def reconstruct_observation(
                 scene_view.intrinsics,
                 pose_check=prediction_check,
                 family="prediction",
+                camera_policy=camera_policy,
             )
         else:
             prediction_alignment = []
@@ -226,7 +241,9 @@ def reconstruct_observation(
         candidate_key = f"{view_key}|{prediction.index0}"
         valid_transform = prediction.check.valid
         if valid_transform:
-            camera_pose = object_to_camera(scene_view.camera_pose_world, pose)
+            camera_pose = object_to_camera(
+                scene_view.camera_pose_world, pose, camera_policy=camera_policy
+            )
             rendered = render_depth(scene_view.mesh, camera_pose, scene_view.intrinsics)
             skipped_nonpositive += rendered.skipped_nonpositive_triangles
             support = score_rendered_support(scene_view.depth, rendered)
@@ -518,6 +535,7 @@ def reconstruct_observation(
     manifest = {
         "view_key": view_key,
         "ppf_policy": ppf_policy_record(ppf_policy),
+        "camera_policy": camera_policy_record(camera_policy),
         "diagnostics": diagnostics,
         "frame_convention": "object_to_world",
         "inputs": {
