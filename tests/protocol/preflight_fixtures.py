@@ -62,19 +62,12 @@ def write_synthetic_root(
     )
     cad_hashes = {}
     mesh = _box_mesh()
-    pose = _pose()
-    rendered = render_depth(mesh, object_to_camera(np.eye(4), pose), INTRINSICS)
-    depth = np.zeros((INTRINSICS.height, INTRINSICS.width), dtype=np.uint16)
-    depth[rendered.silhouette] = np.clip(
-        np.rint(rendered.depth_mm[rendered.silhouette] / INTRINSICS.depth_unit_mm),
-        1,
-        65535,
-    ).astype(np.uint16)
     shared_payload = None
     if shared_annotation is not None:
-        shared_payload = json.dumps({"Object_1": pose.reshape(-1).tolist()})
+        shared_pose = _scene_pose(shared_annotation[0][0], shared_annotation[0][1])
+        shared_payload = json.dumps({"Object_1": shared_pose.reshape(-1).tolist()})
 
-    for category in categories:
+    for category_index, category in enumerate(categories):
         spec = ROBI_LAYOUTS[category]
         cad = root / "cad" / spec.cad_name
         cad.parent.mkdir(parents=True, exist_ok=True)
@@ -84,6 +77,14 @@ def write_synthetic_root(
             "sha256": sha256_file(cad),
         }
         for scene in PILOT_SCENES:
+            pose = _scene_pose(category, scene, category_index)
+            rendered = render_depth(mesh, object_to_camera(np.eye(4), pose), INTRINSICS)
+            depth = np.zeros((INTRINSICS.height, INTRINSICS.width), dtype=np.uint16)
+            depth[rendered.silhouette] = np.clip(
+                np.rint(rendered.depth_mm[rendered.silhouette] / INTRINSICS.depth_unit_mm),
+                1,
+                65535,
+            ).astype(np.uint16)
             scene_root = root / spec.folder / f"Scene_{scene}"
             annotation = (
                 invert_rigid(pose) if (category, scene) in inverted_annotation_scenes else pose
@@ -139,6 +140,15 @@ def write_synthetic_root(
 def _pose() -> np.ndarray:
     matrix = np.eye(4, dtype=np.float64)
     matrix[2, 3] = 40.0
+    return matrix
+
+
+def _scene_pose(category: str, scene: int, category_index: int = 0) -> np.ndarray:
+    matrix = _pose()
+    matrix[0, 3] = float(scene)
+    matrix[1, 3] = float(category_index + 1)
+    if category:
+        matrix[0, 3] += 0.1 * (sum(ord(char) for char in category) % 7)
     return matrix
 
 

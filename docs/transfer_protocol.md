@@ -56,7 +56,22 @@ uv run python -m pose_verification.cli.preflight_transfer \
   --output-dir artifacts/geometry/development_preflight_checked
 ```
 
-The later reserved structural check uses the same command with `--scope transfer` and a fresh output directory. It requires local reserved scene folders, prediction lists, CAD identities and the certified geometry record. It would read reserved lists, ordinary depth, camera metadata, visibility records, annotations and PPF proposals. It would not train, label, score or reconstruct. That reserved command has not been run.
+Reserved scene archives can be acquired from the official ROBI links, then checked with the same command and `--scope transfer`:
+
+```bash
+uv run python -m pose_verification.cli.acquire_scenes --root data/robi
+
+uv run python -m pose_verification.cli.preflight_transfer \
+  --specification src/pose_verification/protocol/transfer_specification.json \
+  --geometry-record artifacts/geometry/headed_screw_certification/geometry_certification.json \
+  --cad-identities artifacts/geometry/reserved_cad/transfer_cad_identity.json \
+  --root data/robi \
+  --scope transfer \
+  --evidence measured \
+  --output-dir artifacts/geometry/transfer_preflight
+```
+
+The reserved check reads lists, ordinary depth, camera metadata, visibility records, annotations and PPF proposals. It compares grouping signatures across all 63 scenes, including the development categories. It does not train, label, score or reconstruct. Camera sequences, scene numbers and file hashes alone are not treated as shared physical arrangements.
 
 Synthetic fixtures may exercise the transfer command with `--evidence synthetic`. Development or synthetic evidence cannot be claimed as a real transfer check.
 

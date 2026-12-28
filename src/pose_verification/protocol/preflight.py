@@ -52,6 +52,15 @@ from pose_verification.protocol.specification import (
     validate_specification,
 )
 
+RESERVED_CAPTURE_ARCHIVES = {
+    "chrome_screw": "Chrome_screw.zip",
+    "din_connector": "DIN_connector.zip",
+    "d_sub_connector": "DSub_connector.zip",
+    "eye_bolt": "Eye_bolt.zip",
+    "gear": "Gear.zip",
+}
+PPF_SOURCE_ARCHIVE = "Baseline_results.zip"
+
 PREFLIGHT_SCHEMA = "transfer_preflight_v1"
 SCOPES = ("development", "transfer", "synthetic")
 EVIDENCE_KINDS = ("measured", "synthetic")
@@ -200,6 +209,7 @@ def run_preflight(
         cad_archive=archive,
         camera_path=camera_file,
         geometry_record=geometry_record,
+        scope=scope,
     )
     _write_json(output_dir / "source_identity.json", source)
     gates["source_identity"].update(_source_gate(source, scope, evidence_kind))
@@ -235,7 +245,7 @@ def run_preflight(
 
     shared = _check_shared_arrangements(
         root=root,
-        categories=categories,
+        categories=_grouping_categories(scope, categories, root),
         inventory=inventory,
         spec=spec,
     )
@@ -398,6 +408,7 @@ def _check_source_identity(
     cad_archive: Path,
     camera_path: Path,
     geometry_record: Mapping[str, object] | None,
+    scope: str,
 ) -> dict[str, object]:
     issues: list[str] = []
     recorded: dict[str, object] = {
@@ -405,6 +416,8 @@ def _check_source_identity(
         "cad_archive": None,
         "camera_calibration": None,
         "cad_members": {},
+        "capture_archives": {},
+        "ppf_source_archive": None,
         "geometry_record": None,
         "issues": issues,
     }
@@ -475,9 +488,75 @@ def _check_source_identity(
     elif evidence_kind == "measured":
         issues.append("geometry record was not supplied")
 
+    if scope == "transfer" and evidence_kind == "measured":
+        recorded["capture_archives"] = _record_capture_archives(
+            root=root,
+            categories=categories,
+            issues=issues,
+        )
+        recorded["ppf_source_archive"] = _record_named_archive(
+            root / "archives" / PPF_SOURCE_ARCHIVE,
+            expected_sha256=None,
+            issues=issues,
+            missing_message="PPF source archive is missing",
+        )
+
     recorded["issues"] = issues
     recorded["complete"] = not issues
     return recorded
+
+
+def _record_capture_archives(
+    *,
+    root: Path,
+    categories: Sequence[str],
+    issues: list[str],
+) -> dict[str, object]:
+    recorded = {}
+    for category in categories:
+        name = RESERVED_CAPTURE_ARCHIVES.get(category)
+        if name is None:
+            continue
+        recorded[category] = _record_named_archive(
+            root / "archives" / name,
+            expected_sha256=None,
+            issues=issues,
+            missing_message=f"capture archive is missing for {category}",
+        )
+    return recorded
+
+
+def _record_named_archive(
+    path: Path,
+    *,
+    expected_sha256: str | None,
+    issues: list[str],
+    missing_message: str,
+) -> dict[str, object]:
+    if not path.is_file():
+        issues.append(missing_message)
+        return {
+            "path": str(path),
+            "present": False,
+            "sha256": None,
+            "provenance": "unrecorded",
+        }
+    digest = sha256_file(path)
+    record = {
+        "path": str(path),
+        "present": True,
+        "bytes": path.stat().st_size,
+        "sha256": digest,
+        "matches_expected": None if expected_sha256 is None else digest == expected_sha256,
+        "provenance": (
+            "independently pinned checksum"
+            if expected_sha256 is not None
+            else "newly observed complete-file byte hash"
+        ),
+    }
+    if expected_sha256 is not None and digest != expected_sha256:
+        issues.append(f"archive identity mismatch for {path.name}")
+    return record
 
 
 def _category_cad_identity(
@@ -822,7 +901,9 @@ def _check_inventory(
         "excluded_views": sum(1 for row in views if row["status"] == "excluded"),
         "empty_lists": len(empty_lists),
         "original_proposals": len(candidates),
+        "decoded_views": sum(1 for row in views if "depth_shape" in row),
         "admitted_proposals": sum(1 for row in candidates if row["view_status"] == "admitted"),
+        "excluded_proposals": sum(1 for row in candidates if row["view_status"] == "excluded"),
         "invalid_admitted_proposals": sum(
             1
             for row in candidates
@@ -1176,6 +1257,20 @@ def _load_category_mesh(root: Path, category: str):
     raise FileNotFoundError(f"CAD mesh missing for {category}")
 
 
+def _grouping_categories(
+    scope: str,
+    categories: Sequence[str],
+    root: Path,
+) -> tuple[str, ...]:
+    ordered = list(categories)
+    if scope == "transfer":
+        for category in DEVELOPMENT_CATEGORIES:
+            folder = category_layout(category).folder
+            if (root / folder).is_dir() and category not in ordered:
+                ordered.insert(0, category)
+    return tuple(ordered)
+
+
 def _check_shared_arrangements(
     *,
     root: Path,
@@ -1183,78 +1278,113 @@ def _check_shared_arrangements(
     inventory: Mapping[str, object],
     spec: Mapping[str, object],
 ) -> dict[str, object]:
-    views = inventory["ledger"]["views"]
-    if not views:
+    if not categories:
         return {
             "status": "unresolved",
-            "reason": "inventory is unavailable",
+            "reason": "no categories are available for grouping",
             "scene_number_is_not_identity": True,
             "distinct_names_are_not_independence": True,
         }
     records = []
     by_annotation: dict[str, list[str]] = {}
+    by_placements: dict[str, list[str]] = {}
     by_cameras: dict[str, list[str]] = {}
+    by_captures: dict[str, list[str]] = {}
     issues = []
+    listed_from_inventory = {
+        (row["category"], int(row["scene"])): []
+        for row in inventory["ledger"]["views"]
+    }
+    for row in inventory["ledger"]["views"]:
+        listed_from_inventory.setdefault((row["category"], int(row["scene"])), []).append(
+            int(row["view"])
+        )
     for category in categories:
         folder = category_layout(category).folder
         for scene in PILOT_SCENES:
             scene_key = f"{category}|{scene}"
             annotation_path = root / folder / f"Scene_{scene}" / "GT_world2obj.json"
-            listed = [
-                int(row["view"])
-                for row in views
-                if row["category"] == category and row["scene"] == scene
-            ]
+            list_path = root / folder / f"Scene_{scene}" / PILOT_SENSOR / "list.txt"
+            listed = listed_from_inventory.get((category, scene))
+            if listed is None:
+                if not list_path.is_file():
+                    issues.append(f"missing scene list for {scene_key}")
+                    continue
+                try:
+                    listed = _listed_view_ids(list_path)
+                except ValueError as exc:
+                    issues.append(f"unreadable scene list for {scene_key}: {exc}")
+                    continue
             if not annotation_path.is_file():
                 issues.append(f"missing annotations for {scene_key}")
                 continue
+            try:
+                placement_sha = _placement_signature(annotation_path)
+            except ValueError as exc:
+                issues.append(f"unreadable placements for {scene_key}: {exc}")
+                continue
             annotation_sha = sha256_file(annotation_path)
-            camera_hashes = []
-            for view_id in listed:
-                meta = (
-                    root
-                    / folder
-                    / f"Scene_{scene}"
-                    / PILOT_SENSOR
-                    / "Depth"
-                    / f"DEPTH_view_{view_id}.json"
-                )
-                if meta.is_file():
-                    camera_hashes.append(sha256_file(meta))
-            camera_sequence = hashlib.sha256(
-                "".join(camera_hashes).encode("utf-8")
-            ).hexdigest()
+            camera_signature = _sequence_signature(
+                root,
+                category,
+                scene,
+                listed,
+                kind="camera",
+            )
+            capture_signature = _sequence_signature(
+                root,
+                category,
+                scene,
+                listed,
+                kind="depth",
+            )
             record = {
                 "scene": scene_key,
+                "category": category,
                 "annotation_sha256": annotation_sha,
-                "camera_sequence_sha256": camera_sequence,
+                "placement_sha256": placement_sha,
+                "camera_sequence_sha256": camera_signature,
+                "capture_sequence_sha256": capture_signature,
                 "n_listed_views": len(listed),
             }
             records.append(record)
             by_annotation.setdefault(annotation_sha, []).append(scene_key)
-            by_cameras.setdefault(camera_sequence, []).append(scene_key)
+            by_placements.setdefault(f"{category}|{placement_sha}", []).append(scene_key)
+            if camera_signature is not None:
+                by_cameras.setdefault(camera_signature, []).append(scene_key)
+            if capture_signature is not None:
+                by_captures.setdefault(capture_signature, []).append(scene_key)
 
     shared_annotations = {
         digest: keys for digest, keys in by_annotation.items() if len(keys) > 1
     }
+    shared_placements = {
+        digest: keys for digest, keys in by_placements.items() if len(keys) > 1
+    }
     shared_cameras = {digest: keys for digest, keys in by_cameras.items() if len(keys) > 1}
+    shared_captures = {
+        digest: keys for digest, keys in by_captures.items() if len(keys) > 1
+    }
+    cross_category_placements = _cross_category_placement_matches(records)
     fold_conflicts = []
-    for keys in list(shared_annotations.values()) + list(shared_cameras.values()):
-        cats = {key.split("|", 1)[0] for key in keys}
-        if len(cats) > 1:
-            fold_conflicts.append(
-                {
-                    "scenes": keys,
-                    "reason": "shared arrangement spans categories and would cross a fold boundary",
-                }
-            )
-        elif len(keys) > 1:
-            fold_conflicts.append(
-                {
-                    "scenes": keys,
-                    "reason": "shared arrangement repeats within a category",
-                }
-            )
+    for keys in shared_annotations.values():
+        fold_conflicts.append(_arrangement_conflict(keys, "copied annotation file"))
+    for keys in shared_placements.values():
+        fold_conflicts.append(
+            _arrangement_conflict(keys, "identical parsed placement set")
+        )
+    for keys in shared_captures.values():
+        fold_conflicts.append(_arrangement_conflict(keys, "repeated ordinary-depth capture"))
+    for keys in cross_category_placements:
+        fold_conflicts.append(
+            {
+                "scenes": keys,
+                "reason": (
+                    "identical parsed placement set spans categories and would cross "
+                    "a fold boundary"
+                ),
+            }
+        )
     matching_numbers = []
     scene_numbers = {}
     for record in records:
@@ -1264,27 +1394,125 @@ def _check_shared_arrangements(
         if len(cats) > 1:
             matching_numbers.append({"scene_number": int(scene), "categories": cats})
 
-    status = "unresolved"
+    status = "passed"
+    finding = "no shared arrangements detected by the recorded checks"
     if issues:
         status = "failed"
+        finding = None
     elif fold_conflicts:
         status = "failed"
+        finding = None
+    elif not records:
+        status = "unresolved"
+        finding = None
     return {
         "status": status,
         "n_scenes": len(records),
+        "categories": list(categories),
         "scene_number_is_not_identity": True,
         "distinct_names_are_not_independence": True,
+        "camera_sequence_alone_is_not_identity": True,
+        "file_hashes_alone_are_not_independence": True,
         "matching_scene_numbers": matching_numbers,
         "shared_annotation_files": shared_annotations,
+        "shared_placement_sets": shared_placements,
         "shared_camera_sequences": shared_cameras,
+        "shared_capture_sequences": shared_captures,
+        "cross_category_placement_matches": cross_category_placements,
         "fold_conflicts": fold_conflicts,
         "issues": issues,
-        "unresolved_independence": (
-            "exact file identity can detect copied arrangements; reused parts and "
-            "non-identical copies remain unresolved without a frozen similarity rule"
-        ),
+        "finding": finding,
+        "physical_independence_claimed": False,
+        "similarity_threshold": None,
         "protocol_grouping": spec["ledger"]["physical_scene"],
+        "limitations": [
+            "individual reused parts are not tracked",
+            "non-identical layouts remain unresolved without a frozen similarity rule",
+            "a common camera sequence, calibration, scene index or part model is not identity",
+        ],
     }
+
+
+def _listed_view_ids(path: Path) -> list[int]:
+    from pose_verification.datasets.robi_inventory import parse_listed_view_ids
+
+    return parse_listed_view_ids(path)
+
+
+def _placement_signature(path: Path) -> str:
+    poses = load_pose_table(path, checker=check_rigid_transform)
+    if not poses:
+        raise ValueError("empty annotation table")
+    tokens = sorted(np.asarray(pose.matrix, dtype=np.float64).tobytes() for pose in poses)
+    digest = hashlib.sha256()
+    digest.update(len(tokens).to_bytes(4, "little"))
+    for token in tokens:
+        digest.update(token)
+    return digest.hexdigest()
+
+
+def _sequence_signature(
+    root: Path,
+    category: str,
+    scene: int,
+    listed: Sequence[int],
+    *,
+    kind: str,
+) -> str | None:
+    folder = category_layout(category).folder
+    digest = hashlib.sha256()
+    found = 0
+    for view_id in listed:
+        if kind == "camera":
+            path = (
+                root
+                / folder
+                / f"Scene_{scene}"
+                / PILOT_SENSOR
+                / "Depth"
+                / f"DEPTH_view_{view_id}.json"
+            )
+            if not path.is_file():
+                return None
+            pose = load_camera_pose_only(path)
+            digest.update(np.asarray(pose, dtype=np.float64).tobytes())
+        else:
+            path = (
+                root
+                / folder
+                / f"Scene_{scene}"
+                / PILOT_SENSOR
+                / "Depth"
+                / f"DEPTH_view_{view_id}.png"
+            )
+            if not path.is_file():
+                return None
+            digest.update(sha256_file(path).encode("ascii"))
+        found += 1
+    if found == 0:
+        return None
+    return digest.hexdigest()
+
+
+def _cross_category_placement_matches(records: Sequence[Mapping[str, object]]) -> list[list[str]]:
+    by_placement: dict[str, list[str]] = {}
+    for record in records:
+        by_placement.setdefault(str(record["placement_sha256"]), []).append(str(record["scene"]))
+    matches = []
+    for keys in by_placement.values():
+        categories = {key.split("|", 1)[0] for key in keys}
+        if len(keys) > 1 and len(categories) > 1:
+            matches.append(keys)
+    return matches
+
+
+def _arrangement_conflict(keys: Sequence[str], kind: str) -> dict[str, object]:
+    categories = {key.split("|", 1)[0] for key in keys}
+    if len(categories) > 1:
+        reason = f"{kind} spans categories and would cross a fold boundary"
+    else:
+        reason = f"{kind} repeats within a category"
+    return {"scenes": list(keys), "reason": reason}
 
 
 def _check_visibility_encoding(
@@ -1389,15 +1617,24 @@ def _source_gate(source: Mapping[str, object], scope: str, evidence_kind: str) -
         outstanding.append("reserved capture archive identities remain unrecorded")
         if status == "passed":
             status = "development_rehearsal"
-    if scope == "transfer" and evidence_kind == "measured":
+    if scope == "transfer" and evidence_kind == "measured" and not source.get("capture_archives"):
         outstanding.append("reserved capture archive identities are recorded only when those archives are opened")
+    elif scope == "transfer" and evidence_kind == "measured":
+        outstanding.extend(
+            issue for issue in source.get("issues") or [] if "archive" in issue
+        )
     return {
         "status": status,
         "evidence": [
             "CAD archive, camera calibration and category CAD identities were checked",
             "geometry certification was validated when a record was supplied",
+            "capture and PPF archive identities were recorded when those files were present",
         ],
-        "outstanding": outstanding + list(source.get("issues") or []),
+        "outstanding": outstanding + [
+            issue
+            for issue in source.get("issues") or []
+            if issue not in outstanding
+        ],
         "scope": scope,
     }
 
@@ -1430,8 +1667,6 @@ def _geometry_gate(
 def _inventory_gate(inventory: Mapping[str, object], scope: str, evidence_kind: str) -> dict[str, object]:
     status = inventory["reconciliation"]["status"]
     outstanding = []
-    if scope == "transfer" and evidence_kind == "measured":
-        outstanding.append("reserved scenes were not opened in this implementation task")
     if evidence_kind == "synthetic":
         status = "synthetic_only" if status == "passed" else status
         outstanding.append("synthetic inventory cannot satisfy the reserved census")
@@ -1473,21 +1708,33 @@ def _alignment_gate(alignment: Mapping[str, object], scope: str, evidence_kind: 
 def _shared_gate(shared: Mapping[str, object], scope: str, evidence_kind: str) -> dict[str, object]:
     status = shared.get("status", "unresolved")
     outstanding = [
-        "exact file identity cannot prove independence of reused parts",
+        "physical independence is not claimed",
+        "individual reused parts are not tracked",
         "no new similarity threshold was introduced",
     ]
     if shared.get("fold_conflicts"):
         status = "failed"
         outstanding.append("shared arrangements would cross a fold boundary or repeat")
-    if scope != "transfer" or evidence_kind != "measured":
+    if evidence_kind == "synthetic" and status == "passed":
+        status = "synthetic_only"
+        outstanding.append("synthetic grouping cannot satisfy the reserved shared_arrangements gate")
+    if scope == "development" and status == "passed":
+        status = "development_rehearsal"
         outstanding.append("reserved arrangements were not opened")
+    if scope != "transfer" or evidence_kind != "measured":
+        if "reserved arrangements were not opened" not in outstanding:
+            outstanding.append("reserved arrangements were not opened")
+    evidence = [
+        "scene numbers were not treated as shared identity",
+        "distinct category names were not treated as independence",
+        "a common camera sequence was not treated as a shared arrangement",
+        f"scenes checked {shared.get('n_scenes', 0)}",
+    ]
+    if shared.get("finding"):
+        evidence.append(str(shared["finding"]))
     return {
-        "status": status if status == "failed" else "pending",
-        "evidence": [
-            "scene numbers were not treated as shared identity",
-            "distinct category names were not treated as independence",
-            f"scenes hashed {shared.get('n_scenes', 0)}",
-        ],
+        "status": status,
+        "evidence": evidence,
         "outstanding": outstanding,
         "scope": scope,
     }

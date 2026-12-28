@@ -227,6 +227,93 @@ def test_shared_arrangement_across_categories_is_detected(tmp_path: Path) -> Non
     assert shared["scene_number_is_not_identity"] is True
 
 
+def test_multiple_listed_views_report_a_genuine_extra_file(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    write_synthetic_root(root, ("tube_fitting",), views=(1, 2))
+    extra = root / "Tube_fitting" / "Scene_1" / "Ensenso" / "Depth" / "DEPTH_view_99.png"
+    extra.write_bytes(
+        (root / "Tube_fitting" / "Scene_1" / "Ensenso" / "Depth" / "DEPTH_view_1.png").read_bytes()
+    )
+    output = tmp_path / "out"
+    run_preflight(
+        specification=SPEC,
+        root=root,
+        output_dir=output,
+        scope="synthetic",
+        evidence_kind="synthetic",
+        camera_path=root / "toolkit" / "cam" / "Ensenso_DEPTH.yml",
+    )
+    inventory = json.loads((output / "inventory_reconciliation.json").read_text())
+    assert inventory["status"] == "failed"
+    assert "tube_fitting|1|depth|99" in inventory["observed"]["extra"]
+    assert inventory["observed"]["listed_views"] == 18
+
+
+def test_common_camera_sequence_is_not_a_shared_arrangement(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    write_synthetic_root(root, ("tube_fitting",), views=(1, 2))
+    output = tmp_path / "out"
+    run_preflight(
+        specification=SPEC,
+        root=root,
+        output_dir=output,
+        scope="synthetic",
+        evidence_kind="synthetic",
+        camera_path=root / "toolkit" / "cam" / "Ensenso_DEPTH.yml",
+    )
+    shared = json.loads((output / "shared_arrangements.json").read_text())
+    assert shared["shared_camera_sequences"]
+    assert shared["fold_conflicts"] == []
+    assert shared["finding"] == "no shared arrangements detected by the recorded checks"
+
+
+def test_renamed_placement_copies_are_detected(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    write_synthetic_root(root, ("tube_fitting",))
+    source = json.loads(
+        (root / "Tube_fitting" / "Scene_1" / "GT_world2obj.json").read_text(encoding="utf-8")
+    )
+    renamed = {"Object_9": source["Object_1"]}
+    (root / "Tube_fitting" / "Scene_2" / "GT_world2obj.json").write_text(
+        json.dumps(renamed, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "out"
+    run_preflight(
+        specification=SPEC,
+        root=root,
+        output_dir=output,
+        scope="synthetic",
+        evidence_kind="synthetic",
+        camera_path=root / "toolkit" / "cam" / "Ensenso_DEPTH.yml",
+    )
+    shared = json.loads((output / "shared_arrangements.json").read_text())
+    assert shared["shared_placement_sets"]
+    assert any("identical parsed placement set" in item["reason"] for item in shared["fold_conflicts"])
+
+
+def test_cross_scope_duplicate_is_detected(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    write_synthetic_root(root, ("tube_fitting", "chrome_screw"))
+    source = (root / "Tube_fitting" / "Scene_1" / "GT_world2obj.json").read_text(encoding="utf-8")
+    (root / "Chrome_screw" / "Scene_1" / "GT_world2obj.json").write_text(
+        source + "\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "out"
+    run_preflight(
+        specification=SPEC,
+        root=root,
+        output_dir=output,
+        scope="synthetic",
+        evidence_kind="synthetic",
+        camera_path=root / "toolkit" / "cam" / "Ensenso_DEPTH.yml",
+    )
+    shared = json.loads((output / "shared_arrangements.json").read_text())
+    assert shared["cross_category_placement_matches"]
+    assert any("fold boundary" in item["reason"] for item in shared["fold_conflicts"])
+
+
 def test_partial_evidence_leaves_inventory_unresolved(tmp_path: Path) -> None:
     root = tmp_path / "root"
     write_synthetic_root(root, ("tube_fitting",))
