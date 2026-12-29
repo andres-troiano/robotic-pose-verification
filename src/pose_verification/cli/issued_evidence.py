@@ -1,0 +1,73 @@
+"""Read the issued version and its stored evidence. No dataset path is involved."""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Mapping
+from dataclasses import dataclass
+import json
+from pathlib import Path
+
+from pose_verification.cli.freeze_protocol import (
+    COMPATIBILITY_FILE,
+    GEOMETRY_FILE,
+    LOCK_FILE,
+    add_evidence_arguments,
+    original_evidence,
+)
+from pose_verification.evaluation.run_guard import verify_locked_identities
+from pose_verification.protocol.freeze import PACKAGE
+from pose_verification.protocol.specification import SPECIFICATION_FILE, load_specification
+from pose_verification.protocol.structural_evidence import (
+    StoredRecord,
+    build_compatibility_record,
+    read_record,
+)
+
+
+@dataclass(frozen=True)
+class IssuedEvidence:
+    specification: Mapping[str, object]
+    identities: Mapping[str, object]
+    compatibility: Mapping[str, object] | None
+    expected_compatibility: Mapping[str, object]
+    geometry: StoredRecord
+
+
+def add_issued_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--workspace", type=Path, default=Path("."))
+    parser.add_argument("--design", type=Path, required=True)
+    parser.add_argument("--protocol-dir", type=Path, required=True, help="issued lock and records")
+    add_evidence_arguments(parser)
+
+
+def read_issued_evidence(args: argparse.Namespace) -> IssuedEvidence:
+    """Verify the lock first, then derive the compatibility record again."""
+
+    specification_path = args.workspace / PACKAGE / "protocol" / SPECIFICATION_FILE
+    lock_path = args.protocol_dir / LOCK_FILE
+    identities = verify_locked_identities(
+        workspace=args.workspace,
+        specification_path=specification_path,
+        lock_path=lock_path,
+        design_path=args.design,
+    )
+    specification = load_specification(specification_path)
+    geometry = read_record(args.protocol_dir / GEOMETRY_FILE)
+    if geometry.payload is None:
+        raise ValueError("the certified geometry record is missing or unreadable")
+    expected = build_compatibility_record(
+        original_evidence(args),
+        specification=specification,
+        lock=json.loads(lock_path.read_text(encoding="utf-8")),
+        lock_sha256=identities["lock_sha256"],
+        geometry_record=geometry.payload,
+        geometry_sha256=geometry.sha256,
+    )
+    return IssuedEvidence(
+        specification=specification,
+        identities=identities,
+        compatibility=read_record(args.protocol_dir / COMPATIBILITY_FILE).payload,
+        expected_compatibility=json.loads(json.dumps(expected)),
+        geometry=geometry,
+    )

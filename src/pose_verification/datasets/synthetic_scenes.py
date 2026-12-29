@@ -8,6 +8,7 @@ or a real dataset cannot stand in for it.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from functools import lru_cache
@@ -17,12 +18,18 @@ import json
 import math
 from pathlib import Path
 import struct
+import zipfile
 
 import numpy as np
 from PIL import Image
 
 from pose_verification.datasets.category_plan import CategoryPlan, category_plan
-from pose_verification.datasets.extracted_inputs import additional_scene_folders
+from pose_verification.datasets.extracted_inputs import (
+    CALIBRATION,
+    additional_scene_folders,
+    archive_files,
+    required_files,
+)
 from pose_verification.datasets.fixture_root import (
     INVENTORY_FILE,
     SyntheticInputError,
@@ -30,13 +37,14 @@ from pose_verification.datasets.fixture_root import (
     record_fixture_root,
     require_fixture_location,
 )
+from pose_verification.datasets.input_receipt import InputAnchors
 from pose_verification.datasets.robi_inventory import (
     PILOT_GENERATOR,
     PILOT_SCENES,
     PILOT_SENSOR,
     ViewSpec,
 )
-from pose_verification.datasets.robi_layout import layout_view_paths
+from pose_verification.datasets.robi_layout import category_layout, layout_view_paths
 from pose_verification.geometry.camera import CameraIntrinsics
 from pose_verification.geometry.conventions import (
     AXIAL_DISPLACEMENT_BOUND_MM,
@@ -177,6 +185,35 @@ def write_synthetic_tree(root: Path, plan: CategoryPlan = SYNTHETIC_PLAN) -> Non
     record_fixture_root(root, plan)
 
 
+def write_synthetic_archives(root: Path, plan: CategoryPlan) -> None:
+    """Add the archives that the generated files could have been extracted from."""
+
+    authorize_fixture_root(root, plan)
+    folder = Path(root) / "archives"
+    folder.mkdir()
+    for name, payload in _archives(plan.categories).items():
+        (folder / name).write_bytes(payload)
+
+
+def synthetic_anchors(plan: CategoryPlan, reference_ns: int) -> InputAnchors:
+    """Return the identities of the generated files, independently of any tree on disk."""
+
+    hashes = synthetic_hashes(plan.categories)
+    archives = _archives(plan.categories)
+    return InputAnchors(
+        archives={
+            name: hashlib.sha256(archives[file]).hexdigest()
+            for name, file in archive_files(plan.categories).items()
+        },
+        calibration_sha256=hashes[CALIBRATION.as_posix()],
+        cad_sha256={
+            name: hashes[f"cad/{category_layout(name).cad_name}"] for name in plan.categories
+        },
+        views=dict(Counter(view.category for view in synthetic_views(plan))),
+        reference_ns=reference_ns,
+    )
+
+
 def verify_synthetic_tree(
     root: Path, plan: CategoryPlan = SYNTHETIC_PLAN, *, annotations: bool = True
 ) -> None:
@@ -260,6 +297,24 @@ def _tree(categories: tuple[str, ...]) -> dict[str, bytes]:
         {"ordered_view_keys": [view.view_key for view in views]}
     )
     return {path.relative_to(root).as_posix(): payload for path, payload in tree.items()}
+
+
+@lru_cache(maxsize=2)
+def _archives(categories: tuple[str, ...]) -> dict[str, bytes]:
+    """Pack the generated files under their archive names, with fixed dates and no compression."""
+
+    tree = _tree(categories)
+    views: dict[tuple[str, int], list[int]] = {}
+    for view in _views(categories):
+        views.setdefault((view.category, view.scene), []).append(view.view)
+    files = archive_files(categories)
+    buffers = {name: io.BytesIO() for name in files}
+    packed = {name: zipfile.ZipFile(buffer, "w") for name, buffer in buffers.items()}
+    for item in required_files(categories, views):
+        packed[item.source].writestr(zipfile.ZipInfo(item.member), tree[item.path])
+    for archive in packed.values():
+        archive.close()
+    return {files[name]: buffer.getvalue() for name, buffer in buffers.items()}
 
 
 def _is_excluded(view: ViewSpec) -> bool:

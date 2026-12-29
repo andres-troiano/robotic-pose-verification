@@ -1,8 +1,9 @@
 """Exact renderer comparison that must pass before compiled features exist.
 
 The check samples the views of one run. In a seven-category run it covers every planned
-reserved scene and no development scene. It is not a runner for reserved data, and its
-evidence names its scope so it cannot stand in for another.
+reserved scene and no development scene. In transfer scope the renderer opens only files
+that the input receipt and preparation record allow. The evidence names its scope, so it
+cannot stand in for another.
 """
 
 from __future__ import annotations
@@ -79,6 +80,7 @@ def require_parity(
             intrinsics=intrinsics,
             view_listed=True,
             plan=plan,
+            inputs=renderer.inputs,
         )
 
     views, proposals = [], []

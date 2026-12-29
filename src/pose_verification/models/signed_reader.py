@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Iterator, Mapping, Sequence
 import hashlib
 import json
@@ -42,7 +43,7 @@ class SignedTensorMapping(Mapping[str, np.ndarray]):
 
     def __init__(
         self,
-        tensors: np.ndarray,
+        tensors: np.ndarray | JoinedTensors,
         positions: Mapping[str, int],
         keys: Sequence[str],
     ) -> None:
@@ -78,6 +79,44 @@ class SignedTensorMapping(Mapping[str, np.ndarray]):
         if unknown:
             raise ValueError("subset keys must belong to this mapping")
         return SignedTensorMapping(self._tensors, self._positions, requested)
+
+
+class JoinedTensors:
+    """Index several memory-mapped arrays as one, without copying any of them."""
+
+    def __init__(self, parts: Sequence[np.ndarray]) -> None:
+        self._parts = tuple(parts)
+        self._starts = [0]
+        for part in self._parts:
+            self._starts.append(self._starts[-1] + len(part))
+
+    def __getitem__(self, position: int) -> np.ndarray:
+        if not 0 <= position < self._starts[-1]:
+            raise IndexError(position)
+        part = bisect_right(self._starts, position) - 1
+        return self._parts[part][position - self._starts[part]]
+
+    def __len__(self) -> int:
+        return self._starts[-1]
+
+
+def join_signed_caches(caches: Sequence[VerifiedSignedCache]) -> SignedTensorMapping:
+    """Present verified caches as one read-only cache, in the order given.
+
+    Every key keeps its full name and its order within its own cache. A key in two caches
+    is an error, because it would have two sources.
+    """
+
+    if len({cache.receipt["camera_policy"] for cache in caches}) != 1:
+        raise ValueError("joined caches need one camera policy")
+    keys = [key for cache in caches for key in cache.keys]
+    if len(set(keys)) != len(keys):
+        raise ValueError("joined caches share a key")
+    return SignedTensorMapping(
+        JoinedTensors([cache.tensors for cache in caches]),
+        {key: position for position, key in enumerate(keys)},
+        keys,
+    )
 
 
 class VerifiedSignedCache:

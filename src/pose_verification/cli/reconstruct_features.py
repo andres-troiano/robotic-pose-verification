@@ -98,11 +98,9 @@ from pose_verification.evaluation.run_telemetry import RunTelemetry
 from pose_verification.geometry.camera import load_camera_yaml
 from pose_verification.geometry.mesh import load_stl_mm
 from pose_verification.geometry.transforms import CAMERA_POLICY_GRAM
-from pose_verification.preprocessing.bundle import build_bundle, load_bundle
-from pose_verification.preprocessing.coordinator import execute_plan, process_dispatcher, serial_dispatcher
-from pose_verification.preprocessing.plan import build_plan
-from pose_verification.preprocessing.reader import assemble_signed_cache
-from pose_verification.preprocessing.storage import IntegrityError, fingerprint, write_json_once
+from pose_verification.preprocessing.cohort_cache import CACHE_FOLDER, pool_cohort
+from pose_verification.preprocessing.coordinator import process_dispatcher, serial_dispatcher
+from pose_verification.preprocessing.storage import fingerprint, write_json_once
 from pose_verification.protocol.preparation import require_feature_preparation
 from pose_verification.protocol.specification import packaged_specification
 from pose_verification.rendering.observer import default_renderer_is_python
@@ -658,67 +656,20 @@ def _assemble_and_maybe_validate(
         telemetry.sample(event="synthetic_assembly")
         return {"ok": matched, "matched": matched}
 
-    bundle_dir = output_dir / "bundle"
-    plan_path = output_dir / "preprocess_plan.json"
-    prep_started = time.perf_counter()
-    if (bundle_dir / "bundle.json").is_file():
-        reused_stages.append("bundle_s")
-    else:
-        build_bundle(
-            cohort_dir,
-            bundle_dir,
-            source_root=workspace,
-            camera_policy=CAMERA_POLICY_GRAM,
-            views_per_scene=None,
-            scope_plan=scope_plan,
-        )
-    bundle_s = time.perf_counter() - prep_started
-    bundle = load_bundle(bundle_dir, scope_plan=scope_plan)
-    cohort = json.loads((cohort_dir / "cohort_manifest.json").read_text(encoding="utf-8"))
-    if bundle["cohort_fingerprint"] != cohort["fingerprint"]:
-        raise IntegrityError("stored evidence bundle belongs to another cohort")
-    n_admitted = sum(1 for entry in bundle["ledger"] if entry["selected"])
-    n_tasks = max(1, min(128, n_admitted))
-    if not plan_path.is_file():
-        preprocess_plan = build_plan(
-            bundle,
-            strategy="balanced_proposals",
-            n_tasks=n_tasks,
-            max_keys_per_task=512,
-        )
-        write_json_once(plan_path, preprocess_plan)
-    else:
-        preprocess_plan = json.loads(plan_path.read_text(encoding="utf-8"))
-
-    run_dir = output_dir / "preprocess_run"
-    cache_dir = output_dir / "signed_cache"
-    if cache_dir.exists() and not run_dir.exists():
-        raise IntegrityError("signed cache exists without the preprocessing run that produced it")
-    pool_started = time.perf_counter()
-    dispatcher = (
-        serial_dispatcher(bundle_dir, run_dir)
-        if args.workers == 1
-        else process_dispatcher(bundle_dir, run_dir, args.workers)
-    )
-    # The child run resumes only if it was started, whatever the parent command says. The
-    # coordinator refuses a directory without its stored plan, so nothing partial is overwritten.
-    pooling = execute_plan(
-        bundle_dir,
-        run_dir,
-        preprocess_plan,
-        dispatcher,
-        resume=run_dir.exists(),
+    pooled = pool_cohort(
+        output_dir=output_dir,
+        cohort_dir=cohort_dir,
+        source_root=workspace,
+        camera_policy=CAMERA_POLICY_GRAM,
         scope_plan=scope_plan,
+        dispatcher=lambda bundle_dir, run_dir: (
+            serial_dispatcher(bundle_dir, run_dir)
+            if args.workers == 1
+            else process_dispatcher(bundle_dir, run_dir, args.workers)
+        ),
     )
-    pooling_s = time.perf_counter() - pool_started
-
-    cache_started = time.perf_counter()
-    if (cache_dir / "index.json").is_file():
-        reused_stages.append("cache_writing_s")
-        _require_cache_content(cache_dir, pooling["content_fingerprint"])
-    else:
-        assemble_signed_cache(run_dir, cache_dir)
-    cache_s = time.perf_counter() - cache_started
+    pooling, cache_dir = pooled["pooling"], output_dir / CACHE_FOLDER
+    cohort = json.loads((cohort_dir / "cohort_manifest.json").read_text(encoding="utf-8"))
 
     # Reserved labels and their consumers are separate stages that this command never starts.
     develops = not scope_plan.reserved
@@ -780,8 +731,8 @@ def _assemble_and_maybe_validate(
     peak = int(usage.ru_maxrss if sys.platform == "darwin" else usage.ru_maxrss * 1024)
     stage_times = {
         "cohort_assembly_s": assemble_s,
-        "bundle_s": bundle_s,
-        "cache_writing_s": cache_s,
+        "bundle_s": pooled["times"]["bundle_s"],
+        "cache_writing_s": pooled["times"]["cache_writing_s"],
         "label_generation_s": label_s,
     }
     reconstruction = reconstruction_work(recorded, output_dir / "telemetry.jsonl")
@@ -794,7 +745,7 @@ def _assemble_and_maybe_validate(
             "reused_views": sum(1 for item in receipts if item.get("reused")),
             "reference_processing_s": sum(item.get("render_s", 0.0) for item in receipts),
             "comparison_s": sum(item.get("candidate_s", 0.0) for item in receipts),
-            "pooling_s": pooling_s,
+            "pooling_s": pooled["times"]["pooling_s"],
             "pooling_tasks_run": len(pooling["dispatched"]),
             "pooling_tasks_reused": len(pooling["reused"]),
             **{name: None if name in reused_stages else value for name, value in stage_times.items()},
@@ -808,7 +759,7 @@ def _assemble_and_maybe_validate(
         "recorded_run": {
             "scope": "all commands on this directory; a lower bound where complete is false",
             "reconstruction": reconstruction,
-            "pooling": pooling_work(run_dir, len(preprocess_plan["tasks"])),
+            "pooling": pooling_work(output_dir / "preprocess_run", pooled["n_tasks"]),
         },
         "unavailable_run_totals": (
             [] if reconstruction["invocations_started"] == 1 else ["overall_wall_s", *stage_times]
@@ -834,13 +785,6 @@ def _assemble_and_maybe_validate(
     telemetry.stage = "complete"
     telemetry.sample(event="complete")
     return {"ok": bool(validation.get("matched")), "matched": validation.get("matched")}
-
-
-def _require_cache_content(cache_dir: Path, content_fingerprint: str) -> None:
-    index = json.loads((cache_dir / "index.json").read_text(encoding="utf-8"))
-    content = [[key, index["identities"][key]["tensor_sha256"]] for key in index["keys"]]
-    if fingerprint(content) != content_fingerprint:
-        raise IntegrityError("signed cache differs from the validated preprocessing run")
 
 
 def _development_preflight(folder: Path | None, identities: Mapping[str, object]) -> str | None:

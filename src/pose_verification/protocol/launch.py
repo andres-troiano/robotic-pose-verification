@@ -77,6 +77,33 @@ def transfer_launch_problems(
     return problems
 
 
+def identity_problems(identities: Mapping[str, object], active: Mapping[str, object]) -> list[str]:
+    """Require the running code to be exactly what the issued lock lists."""
+
+    problems = []
+    if (
+        identities.get("locked_sources_match") is not True
+        or not active["lock_sha256"]
+        or identities.get("specification_fingerprint") != active["specification_fingerprint"]
+    ):
+        problems.append("the running code is not verified against the issued lock")
+    unlisted = identities.get("unlisted_sources")
+    if unlisted is None:
+        problems.append("package files outside the lock were not checked")
+    else:
+        problems += [f"package file was added after the lock: {name}" for name in unlisted]
+    return problems
+
+
+def planned_input_files(specification: Mapping[str, object]) -> int:
+    """Count CAD, two files per scene, three per view and one calibration."""
+
+    return 1 + sum(
+        1 + 2 * item["inventory"]["scenes"] + 3 * item["inventory"]["views"]
+        for item in lookup(specification, "data.categories").values()
+    )
+
+
 def _bound(record: Mapping[str, object], active: Mapping[str, str]) -> bool:
     return all(record.get(name) == value for name, value in active.items())
 
@@ -116,13 +143,7 @@ def input_problems(
     original = origin.get("input_archives") or {}
     if not original or any(check["archives"].get(name) != value for name, value in original.items()):
         problems.append("input check used other archive identities")
-    planned = lookup(specification, "data.categories")
-    # CAD and two files per scene, then depth, metadata and proposals per view, and calibration.
-    expected = 1 + sum(
-        1 + 2 * item["inventory"]["scenes"] + 3 * item["inventory"]["views"]
-        for item in planned.values()
-    )
-    if check["n_files"] != expected:
+    if check["n_files"] != planned_input_files(specification):
         problems.append("input check does not cover every planned file")
     started, latest = origin.get("run_manifest_modified_ns"), check["latest_modified_ns"]
     if started is None or latest is None or latest >= started:

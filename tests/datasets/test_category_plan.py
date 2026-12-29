@@ -35,9 +35,16 @@ def test_seven_category_plan_uses_the_frozen_identifiers_and_fold_order() -> Non
     assert len(SEVEN.reserved_scenes) == 45
 
 
-def test_there_is_no_real_transfer_scope() -> None:
-    with pytest.raises(ScopeError, match="rejected before scene access"):
-        category_plan("transfer")
+def test_naming_the_transfer_scope_opens_nothing(tmp_path) -> None:
+    plan = category_plan("transfer")
+    assert plan.categories == SEVEN.categories and plan.reserved == SEVEN.reserved
+    view = ViewSpec("gear", 1, "Ensenso", "PPF", 10)
+    with recorded_opens() as opened:
+        with pytest.raises(ScopeError, match="rejected before scene access"):
+            listed_feature_inventory(tmp_path, scope="transfer")
+        with pytest.raises(ScopeError):
+            load_view_inference(tmp_path, view, plan=plan)
+    assert opened == []
 
 
 @pytest.mark.parametrize("scope", ["", "measured", "reserved", "Development", "synthetic-transfer"])
@@ -55,6 +62,9 @@ def test_unknown_scopes_are_refused(scope) -> None:
         (SYNTHETIC_TRANSFER, SEVEN.categories[:-1]),
         (SYNTHETIC_TRANSFER, RESERVED_CATEGORIES),
         (SYNTHETIC_TRANSFER, tuple(reversed(SEVEN.categories))),
+        ("transfer", SEVEN.categories[2:]),
+        ("transfer", DEVELOPMENT_CATEGORIES),
+        ("transfer", tuple(reversed(SEVEN.categories))),
     ],
 )
 def test_mixed_incomplete_or_reordered_plans_cannot_be_built(scope, categories) -> None:

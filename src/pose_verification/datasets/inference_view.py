@@ -11,6 +11,7 @@ from pose_verification.datasets.category_plan import (
     DEVELOPMENT_CATEGORIES,
     DEVELOPMENT_PLAN,
     RESERVED_CATEGORIES,
+    TRANSFER,
     CategoryPlan,
     ScopeError,
     category_plan,
@@ -71,8 +72,13 @@ def require_development_category(category: str) -> str:
 
 
 def listed_feature_inventory(root: Path, *, scope: str) -> list[ViewSpec]:
-    """Enumerate the listed views of a scope after checking the scope."""
+    """Enumerate the listed views of a scope after checking the scope.
 
+    Transfer views come from the verified input receipt and never from this function.
+    """
+
+    if scope == TRANSFER:
+        raise ScopeError("transfer scope is rejected before scene access")
     plan = category_plan(scope)
     if plan.reserved:
         # The root is authorized before its inventory, and the lists before they are opened.
@@ -275,15 +281,26 @@ def load_view_inference(
     intrinsics: CameraIntrinsics | None = None,
     view_listed: bool | None = None,
     plan: CategoryPlan = DEVELOPMENT_PLAN,
+    inputs=None,
 ) -> InferenceView:
-    """Load one planned view. Reserved views come from an authorized generated tree only."""
+    """Load one planned view.
+
+    Reserved views come from an authorized generated tree or, in transfer scope, from the
+    files that ``inputs``, a ``VerifiedInputs``, allows.
+    """
 
     plan.require_category(view.category)
     paths = layout_view_paths(root, view)
     if plan.reserved:
         if mesh is not None or intrinsics is not None:
             raise ScopeError("reserved categories take their mesh and camera from the fixture")
-        authorize_fixture_root(root, plan, feature_input_record(paths).values())
+        files = list(feature_input_record(paths).values())
+        if plan.scope != TRANSFER:
+            authorize_fixture_root(root, plan, files)
+        elif inputs is None:
+            raise ScopeError("transfer views need verified inputs")
+        if inputs is not None:
+            inputs.authorize(root, files)
     return _read_inference_view(
         cad_path=paths.cad,
         depth_path=paths.depth,

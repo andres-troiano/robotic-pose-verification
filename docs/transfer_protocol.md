@@ -103,7 +103,26 @@ The seven structural checks measured under version 3 are not repeated only becau
 | Axis measurement, screw sampling | Reusable |
 | Source identity, inventory, frame alignment, shared arrangements, visibility | Reusable after the current files are compared with the original archives |
 
-The original run hashed its archives, not each extracted file. `pose_verification.datasets.extracted_inputs` therefore compares every file with its archive member before use, and the launch check requires that none was modified after the original run manifest was written. A failed or unknown dependency leaves that check unverified. Digests of the original records were computed after the measurement and are labelled that way.
+The original run hashed its archives, not each extracted file. The input verification below therefore compares every file with its archive member before use, and the launch check requires that none was modified after the original run manifest was written. A failed or unknown dependency leaves that check unverified. Digests of the original records were computed after the measurement and are labelled that way.
+
+### Input verification
+
+`pose_verification.cli.verify_transfer_inputs` compares the extracted files of all seven categories with their archives and looks for scene folders outside the plan. It checks the lock, the structural evidence and the geometry record before it touches the dataset. It needs no receipt, renderer comparison or passed gate.
+
+The required views come from the archived lists. Each archive is hashed and read once, block by block. Missing, repeated or ambiguous members, missing or unplanned scenes, links and unlisted view files all prevent a receipt. Annotation bytes are compared, but no pose, label or score is computed.
+
+The report separates two outcomes that both prevent a receipt:
+
+| Status | Meaning |
+|---|---|
+| `content_mismatch` | A file, archive or scene differs from the original or from the plan |
+| `timestamp_uncertain` | All bytes match, but a file is not strictly older than the original run manifest, compared in nanoseconds |
+
+For the second, the report names the affected structural checks and the further evidence needed. Do not edit timestamps. Equal bytes and older timestamps fit the original run, but they cannot prove that no file changed and was restored in between.
+
+A successful check writes one `input_receipt.json` into a new private directory. It binds the specification, lock, structural evidence, archives, files, inventory and verification code, and it permits no model execution. Its own hash detects damage or careless edits. A deliberate, consistent forgery is detectable only by repeating the comparison.
+
+Later commands do not hash the archives again. They compare file metadata and scene folders once per command, and hash each view when it is used, also after a resume.
 
 ## Launch requirements
 
@@ -120,6 +139,11 @@ The original run hashed its archives, not each extracted file. `pose_verificatio
 
 ### Permission to prepare features
 
-Preparing features is a narrower permission than launching a fold. The two gates and the reserved renderer comparison are products of preparation, so `pose_verification.protocol.preparation` lists them as pending instead of requiring them. It requires code verified against the issued lock with no added file, the configured renderer, a structural evidence record that the original evidence supports, and an input receipt without extra scene folders. A plain flag is not accepted as evidence.
+Preparing features is a narrower permission than launching a fold. The two gates and the reserved renderer comparison are products of preparation, so `pose_verification.protocol.preparation` lists them as pending instead of requiring them. It requires:
 
-Real preparation is always blocked for now, because no reviewed command compares the inputs with their archives or records the check for extra scene folders. Reserved reconstruction and labels have run only on generated fixtures. That code, those two commands and the outer runner need review and a new lock before use.
+- code verified against the issued lock, with no added file;
+- the attested build of the compiled renderer;
+- a structural evidence record that the original evidence supports, and the certified geometry record bound to it;
+- an input receipt that covers every planned file and has no extra scene folder.
+
+A plain flag is not accepted as evidence. The current source tree differs from the issued lock, so the verification and preparation commands refuse to run until a reviewed lock covers it. They have run only on generated fixtures, and the outer runner does not exist yet.

@@ -119,6 +119,9 @@ def _recorded_symmetries(
             raise ValueError("geometry record does not describe the generated parts")
     else:
         require_certified_geometry(specification, geometry)
+    missing = [name for name in ("axis_transforms", "grid_sizes") if name not in geometry]
+    if missing:
+        raise ValueError(f"geometry record has no {missing[0]}")
     points, grid = geometry["axis_transforms"], geometry["grid_sizes"]
     eye_bolt = AxisLine(
         np.array(points["eye_bolt_point_mm"], dtype=np.float64), np.array(AXIS_DIRECTION["y"])

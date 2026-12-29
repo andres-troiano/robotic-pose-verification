@@ -11,7 +11,10 @@ import pytest
 
 from pose_verification.datasets.category_plan import SYNTHETIC_TRANSFER, category_plan
 from pose_verification.datasets.synthetic_scenes import SyntheticInputReceipt, synthetic_tree_sha256
-from pose_verification.evaluation.renderer_dispatch import RendererSelection
+from pose_verification.evaluation.renderer_dispatch import (
+    RendererSelection,
+    activate_transfer_renderer,
+)
 from pose_verification.evaluation.run_guard import IdentityError, verify_locked_identities
 from pose_verification.protocol import launch
 from pose_verification.protocol.launch import (
@@ -20,13 +23,11 @@ from pose_verification.protocol.launch import (
     transfer_launch_problems,
 )
 from pose_verification.protocol.preparation import (
-    UNAVAILABLE_COMMANDS,
     PreparationEvidence,
     feature_preparation_problems,
     require_feature_preparation,
 )
 from pose_verification.protocol.specification import (
-    ALL_CATEGORIES,
     packaged_draft_specification,
     packaged_specification,
 )
@@ -34,7 +35,15 @@ from pose_verification.protocol.specification import (
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evaluation"))
 
 from evidence_fixtures import LOCK_SHA256, Case, active_identities
-from feature_fixtures import recorded_opens
+from feature_fixtures import install_stand_in_build, recorded_opens
+from verified_input_fixtures import (
+    TRANSFER_PLAN,
+    certified_parts,
+    disguise_as_extracted,
+    stored_receipt,
+    trust_generated_parts,
+    write_inputs,
+)
 
 LOCK = "artifacts/models/transfer_protocol_v4/lock_manifest.json"
 DESIGN = "internal/project_design.md"
@@ -158,30 +167,105 @@ def test_draft_specification_is_refused(ready) -> None:
         feature_preparation_problems(**ready)
 
 
-def test_real_preparation_stays_blocked_with_the_best_possible_records(ready) -> None:
-    record = ready["evidence"].compatibility
-    files = 1 + sum(
-        1 + 2 * item["inventory"]["scenes"] + 3 * item["inventory"]["views"]
-        for item in ready["specification"]["data"]["categories"].values()
+@pytest.fixture
+def transfer_records(ready, tmp_path, monkeypatch) -> dict:
+    """Complete transfer evidence that describes generated files."""
+
+    root = write_inputs(tmp_path / "root")
+    disguise_as_extracted(root)
+    parts = certified_parts()
+    folder = tmp_path / "build"
+    folder.mkdir()
+    build = install_stand_in_build(folder, monkeypatch, attested_by="generated test")
+    ready.update(
+        scope="transfer",
+        selection=activate_transfer_renderer(identities=ready["identities"], **build),
+        evidence=PreparationEvidence(
+            compatibility=parts.compatibility,
+            expected_compatibility=copy.deepcopy(parts.compatibility),
+            inputs=stored_receipt(
+                root, tmp_path / "receipt", TRANSFER_PLAN, parts.compatibility
+            ),
+            geometry=parts.geometry,
+        ),
     )
-    check = {
-        **active_identities(),
-        "problems": [],
-        "categories": list(ALL_CATEGORIES),
-        "archives": dict(record["origin"]["input_archives"]),
-        "n_files": files,
-        "latest_modified_ns": 10,
-    }
-    synthetic = ready["evidence"].inputs
-    ready["scope"] = "transfer"
-    for inputs, extra in ((check, 0), (synthetic, 1), (True, 1), (None, 1)):
-        ready["evidence"] = replace(ready["evidence"], inputs=inputs)
-        problems = feature_preparation_problems(**ready)
-        assert set(UNAVAILABLE_COMMANDS) < set(problems)
-        assert "no renderer selection exists for reserved data" in problems
-        assert len(problems) == len(UNAVAILABLE_COMMANDS) + 1 + extra
-        with pytest.raises(LaunchBlocked):
-            require_feature_preparation(**ready)
+    return ready
+
+
+@pytest.fixture
+def transfer(transfer_records, monkeypatch) -> dict:
+    trust_generated_parts(monkeypatch)
+    return transfer_records
+
+
+def test_generated_files_fail_against_the_real_anchors(transfer_records) -> None:
+    problems = feature_preparation_problems(**transfer_records)
+    assert "reserved features require the attested build of the compiled renderer" in problems
+    assert "input receipt used other identities" in problems
+
+
+def test_complete_transfer_evidence_prepares_and_still_launches_nothing(transfer) -> None:
+    with recorded_opens() as opened:
+        record = require_feature_preparation(**transfer)
+    assert not [path for path in opened if "/root/" in path]
+    assert record["inputs"]["kind"] == "measured" and record["authorizes_outer_run"] is False
+    assert record["geometry_record_sha256"] == transfer["evidence"].geometry.sha256
+    problems = _launch(
+        transfer,
+        input_check=transfer["evidence"].inputs.input_check,
+        additional_scenes=transfer["evidence"].inputs.additional_scenes,
+    )
+    for name in OUTSTANDING_GATES:
+        assert f"outstanding gate: {name}" in problems
+    assert "reserved renderer parity is missing" in problems
+
+
+def _selected(**changes):
+    return lambda ready: ready.update(selection=replace(ready["selection"], **changes))
+
+
+def _changed_geometry(ready) -> None:
+    record = ready["evidence"].geometry
+    payload = {**record.payload, "certified": False}
+    _evidence(geometry=replace(record, payload=payload))(ready)
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        (_selected(attested=False), "attested build"),
+        (_selected(library_path=None), "attested build"),
+        (_selected(identity={"library_sha256": "0" * 64}), "attested build"),
+        (_selected(scope=SYNTHETIC_TRANSFER), "selected for synthetic_transfer scope"),
+        (lambda r: r["identities"].update(locked_sources_match=False), "not verified against"),
+        (_unverified, "structural check is unverified"),
+        (_evidence(geometry=None), "geometry record is missing or untyped"),
+        (_changed_geometry, "not certified"),
+        (_evidence(inputs=None), "cannot qualify real inputs"),
+        (_evidence(inputs=True), "cannot qualify real inputs"),
+        (_evidence(inputs={"problems": []}), "cannot qualify real inputs"),
+    ],
+)
+def test_each_missing_transfer_requirement_blocks(transfer, change, message) -> None:
+    change(transfer)
+    with recorded_opens() as opened:
+        assert any(message in item for item in feature_preparation_problems(**transfer))
+    assert not [path for path in opened if "/root/" in path]
+    with pytest.raises(LaunchBlocked):
+        require_feature_preparation(**transfer)
+
+
+def test_generated_receipts_never_qualify_transfer(transfer, tmp_path) -> None:
+    generated = stored_receipt(write_inputs(tmp_path / "generated"), tmp_path / "other")
+    for inputs in (generated, SyntheticInputReceipt("/x", "transfer", "0", (), "0", "0")):
+        _evidence(inputs=inputs)(transfer)
+        assert any("cannot qualify" in item for item in feature_preparation_problems(**transfer))
+
+
+def test_without_an_attestation_no_transfer_renderer_is_selected(ready, tmp_path, monkeypatch) -> None:
+    build = install_stand_in_build(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="attest"):
+        activate_transfer_renderer(identities=ready["identities"], **build)
 
 
 def test_launch_checks_keep_their_mandatory_gates() -> None:

@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 import tempfile
 
-from pose_verification.datasets.category_plan import CategoryPlan
+from pose_verification.datasets.category_plan import TRANSFER, CategoryPlan
 
 INVENTORY_FILE = "synthetic_inventory.json"
 FIXTURE_RECORD = "fixture_record.json"
@@ -27,6 +27,8 @@ class SyntheticInputError(ValueError):
 def require_fixture_location(root: Path, plan: CategoryPlan) -> None:
     """Keep seven-category trees inside the temporary directory. No file is opened."""
 
+    if plan.scope == TRANSFER:
+        raise SyntheticInputError("a generated tree cannot stand in for transfer inputs")
     if not plan.reserved:
         return
     temporary = Path(tempfile.gettempdir()).resolve()

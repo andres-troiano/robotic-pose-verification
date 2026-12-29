@@ -124,6 +124,7 @@ def process_view(task: dict) -> dict:
         intrinsics=_WORKER.get("intrinsics"),
         view_listed=True,
         plan=plan,
+        inputs=renderer.inputs,
     )
     render_started = time.perf_counter()
     excluded = excluded_view_features(scene)

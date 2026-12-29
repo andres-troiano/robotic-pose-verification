@@ -141,6 +141,7 @@ class Case:
     tampered: dict[str, dict] = field(default_factory=dict)
     code: dict[str, str] = field(default_factory=dict)
     geometry: dict | None = None
+    modified_ns: int = 1_000
 
     def evidence(self):
         payloads = copy.deepcopy(self.payloads)
@@ -183,7 +184,7 @@ class Case:
             },
         )
         return {
-            name: reuse.StoredRecord(digest(payload), payload, 1_000)
+            name: reuse.StoredRecord(digest(payload), payload, self.modified_ns)
             for name, payload in payloads.items()
         }
 
@@ -207,7 +208,7 @@ class Case:
         }
         evidence = dict(sealed)
         for name, payload in self.tampered.items():
-            evidence[name] = reuse.StoredRecord(digest(payload), payload, 1_000)
+            evidence[name] = reuse.StoredRecord(digest(payload), payload, self.modified_ns)
         for name in self.absent:
             evidence[name] = reuse.StoredRecord(None, None)
         assert source.payload is not None

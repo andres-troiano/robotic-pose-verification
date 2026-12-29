@@ -2,7 +2,7 @@
 
 Isolated reconstruction renders each valid admitted proposal alone and stores feature evidence without labels, placements, visibility or outcome summaries. Under the current specification, development features come from one qualified build of the compiled renderer. `pose_verification.rendering.depth.render_depth` remains the reference: it is the default import, it serves synthetic runs and parity checks, and it renders joint alignment.
 
-Development reconstruction accepts Tube fitting and Zigzag only. Transfer scope is rejected before scene access. The same path can carry all seven categories, but so far only over generated fixtures; see "Seven-category fixtures". Labels are generated in a separate keyed store. Synthetic fixtures can exercise the path and cannot qualify a real run.
+The reconstruction command accepts Tube fitting and Zigzag only and rejects transfer scope before scene access. Reserved categories have a separate command, which has run only over generated fixtures; see "Reserved categories". Labels are generated in a separate keyed store. Synthetic fixtures can exercise the path and cannot qualify a real run.
 
 The current transfer gates for isolated reconstruction and bounded-memory cache remain pending until a reserved run and the outer driver exist. This page does not authorize outer execution.
 
@@ -72,7 +72,7 @@ The local record comes from `pose_verification.cli.verify_renderer_build`, which
 
 ## Seven-category fixtures
 
-`pose_verification.datasets.category_plan` names the categories of each scope in fold order. Code passes a plan explicitly, omitting it means development, and a partial, mixed or reordered plan cannot be built. The `synthetic_transfer` plan covers all seven categories with generated geometry. No plan exists for real reserved data.
+`pose_verification.datasets.category_plan` names the categories of each scope in fold order. Code passes a plan explicitly, omitting it means development, and a partial, mixed or reordered plan cannot be built. The `synthetic_transfer` plan covers all seven categories with generated geometry. The `transfer` plan names the same categories for real data. Naming it opens nothing: each reader also needs a verified input receipt and an accepted preparation record.
 
 This scope has no command line. Tests call the reconstruction command with a rehearsal that holds typed preparation evidence. The generated tree must be inside the temporary directory of the system. Each view loads its own CAD and camera from that tree, and a caller cannot supply a mesh, camera or symmetry. Features need no annotation, label or historical file, and the command stops after the signed cache. Its outputs record their scope and are refused by development readers.
 
@@ -83,6 +83,29 @@ uv run pytest tests/cli/test_seven_category_reconstruction.py
 ```
 
 One of these tests uses the qualified native build and is skipped unless `POSE_VERIFICATION_NATIVE_LIBRARY` names it.
+
+## Reserved categories
+
+`pose_verification.evaluation.reserved_features` prepares the five reserved categories in this order:
+
+1. Check the preparation evidence described in [the transfer protocol](transfer_protocol.md), without opening a dataset file.
+2. Check that the files of the input receipt are unchanged and that no scene folder was added.
+3. Check a finished development run and bind it to this run. The run must be complete, unbounded and validated, use the same specification, lock and renderer, and have read files with the hashes in the receipt.
+4. Compare the listed scenes, views, proposals and empty lists with the recorded counts.
+5. Compare the two renderers on the reserved sample. A failure is final and publishes no feature.
+6. Reconstruct, pool and store one signed cache of the reserved categories.
+
+Tube fitting and Zigzag are not rendered again. `consume_fold_cache` takes the development cache beside the reserved one and presents both as one read-only cache, in plan order with full keys. Neither file is copied.
+
+Labels are a second call, `write_reserved_labels`. It checks the same evidence again, requires a finished feature run and writes one partition per category. Transfer labels use only the certified geometry record of that evidence.
+
+`pose_verification.cli.prepare_transfer` exposes both steps as `features` and `labels`. It needs a lock that covers the current code and has not run on real data. Neither step starts a fold, reports an outcome or marks a gate complete.
+
+```bash
+uv run pytest tests/evaluation/test_reserved_features.py tests/cli/test_transfer_preparation.py
+```
+
+These tests use generated files. Those that enter transfer scope replace the trust anchors inside the test. Without that replacement the same files are refused.
 
 ## Labels
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import replace
 import json
-import os
 from pathlib import Path
 import shutil
 
@@ -38,7 +37,6 @@ from pose_verification.preprocessing.bundle import load_bundle
 from pose_verification.preprocessing.coordinator import serial_dispatcher
 from pose_verification.preprocessing.storage import IntegrityError
 from pose_verification.preprocessing.worker import FAULT_PARTIAL, FAULT_UNACKNOWLEDGED
-from pose_verification.rendering import qualification
 from pose_verification.rendering.depth import RenderResult, render_depth
 
 from feature_fixtures import (
@@ -47,10 +45,17 @@ from feature_fixtures import (
     recorded_opens,
     write_development_fixture,
 )
-from seven_category_fixtures import GEOMETRY, PLAN, PYTHON, identities, rehearsal
+from seven_category_fixtures import (
+    GEOMETRY,
+    NATIVE_SKIP,
+    PLAN,
+    PYTHON,
+    identities,
+    native_selection,
+    rehearsal,
+)
 
 ANNOTATIONS = "GT_world2obj.json"
-LIBRARY = os.environ.get("POSE_VERIFICATION_NATIVE_LIBRARY")
 
 
 @pytest.fixture(autouse=True)
@@ -512,34 +517,9 @@ def test_development_categories_always_belong_to_fitting(reference, labels, omit
     assert opened == []
 
 
-def _native_skip_reason() -> str | None:
-    if not LIBRARY:
-        return "compiled rasterizer library is not configured"
-    problems = [
-        *qualification.build_problems(
-            qualification.QUALIFICATION,
-            library=Path(LIBRARY),
-            build_record=Path(LIBRARY).with_name("compile.json"),
-        ),
-        *qualification.host_problems(qualification.QUALIFICATION),
-    ]
-    return "; ".join(problems) or None
-
-
-NATIVE_SKIP = _native_skip_reason()
-
-
 @pytest.mark.skipif(NATIVE_SKIP is not None, reason=str(NATIVE_SKIP))
 def test_native_seven_category_run_equals_the_python_reference(reference, tmp_path) -> None:
-    local = tmp_path / "local.json"
-    record = qualification.expected_record(qualification.observe_host())
-    local.write_text(json.dumps({**record, "operator_attestation": None}), encoding="utf-8")
-    selection = select_compiled_renderer(
-        scope=PLAN.scope,
-        library=Path(LIBRARY),
-        build_record=Path(LIBRARY).with_name("compile.json"),
-        local_record=local,
-    )
+    selection = native_selection(PLAN.scope, tmp_path)
     root, run = reference / "root", tmp_path / "run"
     current = rehearsal(root, selection)
     assert _run(root, run, "--max-new-views", "11", "--workers", "2", run=current) == 0

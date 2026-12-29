@@ -8,10 +8,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from pose_verification.datasets.category_plan import DEVELOPMENT_PLAN, SYNTHETIC_TRANSFER
+from pose_verification.datasets.category_plan import DEVELOPMENT_PLAN, SYNTHETIC_TRANSFER, category_plan
 from pose_verification.datasets.robi_inventory import ViewSpec
 from pose_verification.datasets.robi_layout import category_layout
-from pose_verification.datasets.synthetic_scenes import EYE_BOLT_POINT_MM, _mesh
+from pose_verification.datasets.synthetic_scenes import EYE_BOLT_POINT_MM, SCREW_POINT_MM, _mesh
 from pose_verification.evaluation import label_store
 from pose_verification.evaluation.axial_labels import label_axial_candidate
 from pose_verification.evaluation.category_symmetry import AxialGrid, category_symmetries
@@ -23,6 +23,7 @@ from pose_verification.protocol.specification import packaged_specification
 
 from feature_fixtures import recorded_opens
 from seven_category_fixtures import GEOMETRY, PLAN
+from verified_input_fixtures import certified_parts
 
 
 def _stored(category: str) -> TriangleMesh:
@@ -156,3 +157,40 @@ def test_screw_grid_must_belong_to_the_mesh() -> None:
     with pytest.raises(ValueError, match="not the nested grid"):
         AxialGrid(grid.axis, grid.r_max_mm, 410, 410)
     assert PLAN.scope == SYNTHETIC_TRANSFER
+
+
+def test_certified_record_gives_transfer_its_offset_axes_and_grids() -> None:
+    """The certificate describes the generated parts and passes the real certificate check."""
+
+    record = certified_parts().geometry.payload
+    found = category_symmetries(
+        category_plan("transfer"), geometry=record, specification=packaged_specification()
+    )
+    generated = category_symmetries(PLAN, **GEOMETRY)
+    assert np.array_equal(found["eye_bolt"], generated["eye_bolt"])
+    screw = found["chrome_screw"]
+    assert (screw.n, screw.refined_n) == (410, 4100)
+    assert screw.axis.point_mm.tolist() == list(SCREW_POINT_MM)
+    assert {name: len(found[name]) for name in ("gear", "din_connector", "d_sub_connector")} == {
+        "gear": 1, "din_connector": 1, "d_sub_connector": 1,
+    }
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda record: record.update(certified=False),
+        lambda record: record.update(evidence_kind="synthetic"),
+        lambda record: record.update(specification_fingerprint="0" * 64),
+        lambda record: record["grid_sizes"].update(chrome_screw_n=41),
+        lambda record: record.pop("axis_transforms"),
+    ],
+)
+def test_uncertified_records_are_refused_for_transfer(change) -> None:
+    record = copy.deepcopy(certified_parts().geometry.payload)
+    change(record)
+    for geometry in (record, GEOMETRY["geometry"]):
+        with pytest.raises(ValueError):
+            category_symmetries(
+                category_plan("transfer"), geometry=geometry, specification=packaged_specification()
+            )

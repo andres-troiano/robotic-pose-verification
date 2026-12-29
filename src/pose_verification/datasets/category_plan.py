@@ -22,12 +22,15 @@ from pose_verification.datasets.robi_layout import ROBI_LAYOUTS, TRANSFER_LAYOUT
 
 DEVELOPMENT_CATEGORIES = tuple(CATEGORIES)
 RESERVED_CATEGORIES = tuple(TRANSFER_LAYOUTS)
+TRANSFER = "transfer"
 SYNTHETIC_TRANSFER = "synthetic_transfer"
 SCOPE_CATEGORIES = {
     "development": DEVELOPMENT_CATEGORIES,
     "synthetic": DEVELOPMENT_CATEGORIES,
     # Generated files only. It exercises the seven-category path and qualifies no real run.
     SYNTHETIC_TRANSFER: tuple(ROBI_LAYOUTS),
+    # Naming this scope opens nothing. Every reader of its files needs verified inputs.
+    TRANSFER: tuple(ROBI_LAYOUTS),
 }
 
 
@@ -41,8 +44,6 @@ class CategoryPlan:
     categories: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        if self.scope == "transfer":
-            raise ScopeError("transfer scope is rejected before scene access")
         if self.scope not in SCOPE_CATEGORIES:
             raise ScopeError(f"unsupported reconstruction scope: {self.scope}")
         if self.categories != SCOPE_CATEGORIES[self.scope]:

@@ -17,8 +17,14 @@ import shutil
 
 import numpy as np
 
-from pose_verification.datasets.category_plan import DEVELOPMENT_PLAN, CategoryPlan, ScopeError
-from pose_verification.datasets.robi_inventory import ViewSpec
+from pose_verification.datasets.archives import sha256_file
+from pose_verification.datasets.category_plan import (
+    DEVELOPMENT_PLAN,
+    TRANSFER,
+    CategoryPlan,
+    ScopeError,
+)
+from pose_verification.datasets.robi_inventory import ViewPaths, ViewSpec
 from pose_verification.datasets.robi_layout import category_layout, layout_view_paths
 from pose_verification.datasets.robi_scene import load_pose_table, pose_names_follow_numeric_order
 from pose_verification.datasets.synthetic_scenes import verify_synthetic_tree
@@ -40,6 +46,7 @@ from pose_verification.geometry.transforms import (
     check_rigid_transform,
 )
 from pose_verification.preprocessing.storage import IntegrityError, read_json
+from pose_verification.protocol.input_verification import VerifiedInputs
 
 LABEL_SCHEMA = "development_label_partition_v1"
 OPERATIONAL_FILE = "operational.csv"
@@ -205,11 +212,13 @@ def write_label_store(
     plan: CategoryPlan = DEVELOPMENT_PLAN,
     geometry: Mapping[str, object] | None = None,
     specification: Mapping[str, object] | None = None,
+    inputs: VerifiedInputs | None = None,
 ) -> dict[str, object]:
     """Label the admitted views and publish one partition per category.
 
     A plan with reserved categories derives every symmetry from its geometry record and
-    reads only an authorized generated tree, whose own meshes are the only ones used.
+    uses only the meshes of its own tree. That is an authorized generated tree or, in
+    transfer scope, the files of ``inputs``, whose bytes are compared with the receipt.
     """
 
     for view in inventory:
@@ -221,7 +230,10 @@ def write_label_store(
     if plan.reserved:
         if meshes is not None:
             raise ScopeError("reserved categories take their mesh from the fixture")
-        verify_synthetic_tree(root, plan)
+        if plan.scope != TRANSFER:
+            verify_synthetic_tree(root, plan)
+        elif inputs is None or inputs.receipt.scope != TRANSFER:
+            raise ScopeError("transfer labels need verified inputs")
     loaded_meshes = dict(meshes or {})
     annotation_cache: dict[tuple[str, int], list[np.ndarray]] = {}
     rows: list[dict[str, object]] = []
@@ -230,6 +242,8 @@ def write_label_store(
         if view.view_key not in admitted:
             continue
         paths = layout_view_paths(root, view)
+        if inputs is not None:
+            _require_verified_labels_input(inputs, root, paths)
         mesh = loaded_meshes.get(view.category)
         if mesh is None:
             mesh = load_stl_mm(paths.cad)
@@ -254,6 +268,14 @@ def write_label_store(
         )
     categories = list(dict.fromkeys(view.category for view in inventory))
     return write_label_partitions(output_dir, rows, categories=categories, plan=plan)
+
+
+def _require_verified_labels_input(inputs: VerifiedInputs, root: Path, paths: ViewPaths) -> None:
+    """Compare the three files that a label depends on with the input receipt."""
+
+    files = {name: getattr(paths, name) for name in ("cad", "annotations", "predictions")}
+    inputs.authorize(root, list(files.values()))
+    inputs.check(root, files, {name: sha256_file(path) for name, path in files.items()})
 
 
 def write_label_partitions(

@@ -173,22 +173,29 @@ CANDIDATE_CODE = (
 SCHEDULING_CODE = (
     "src/pose_verification/cli/reconstruct_features.py",
     "src/pose_verification/evaluation/reconstruction_schedule.py",
+    "src/pose_verification/evaluation/reserved_features.py",
     "src/pose_verification/evaluation/run_accounting.py",
     "src/pose_verification/evaluation/run_guard.py",
     "src/pose_verification/evaluation/run_telemetry.py",
     "src/pose_verification/thread_limits.py",
 )
 RENDERER_CHECK_CODE = (
+    "src/pose_verification/datasets/extracted_inputs.py",
+    "src/pose_verification/datasets/input_receipt.py",
     "src/pose_verification/datasets/synthetic_scenes.py",
     "src/pose_verification/evaluation/renderer_parity.py",
     "src/pose_verification/evaluation/renderer_rehearsal.py",
+    "src/pose_verification/protocol/input_verification.py",
+    "src/pose_verification/protocol/preparation.py",
     "src/pose_verification/rendering/qualification.py",
 )
 DOWNSTREAM_CODE = (
     "src/pose_verification/evaluation/cache_consume.py",
     "src/pose_verification/evaluation/category_symmetry.py",
+    "src/pose_verification/evaluation/development_source.py",
     "src/pose_verification/evaluation/label_store.py",
     "src/pose_verification/evaluation/reconcile_features.py",
+    "src/pose_verification/preprocessing/cohort_cache.py",
 )
 INPUT_FIELDS = (
     "scope",
