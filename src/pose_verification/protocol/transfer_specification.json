@@ -1,6 +1,6 @@
 {
   "schema": "transfer_comparison",
-  "version": 3,
+  "version": 4,
   "status": "frozen",
   "purpose": "fixed comparison of pose verifiers on held-out part categories",
   "data": {
@@ -288,7 +288,125 @@
     },
     "mesh": "binary STL; vertices merged after rounding to 6 decimals, keeping the first occurrence",
     "renderer": {
-      "implementation": "pose_verification.rendering.depth.render_depth",
+      "implementation": "pose_verification.rendering.compiled.render_depth_compiled",
+      "scope": "valid proposals of isolated reconstruction in development and reserved categories; the joint alignment check stays on the reference",
+      "reference": {
+        "implementation": "pose_verification.rendering.depth.render_depth",
+        "sha256": "60c2d98b384a8cee5b1f9ae420716c1a52f63c20cc6ce9614a569bd5648f2d42"
+      },
+      "qualification": {
+        "source": {
+          "file": "rendering/triangle_depth.cpp",
+          "sha256": "f41d5d356121f8b541d0e782ff6a1c9794a71a697bc31b27343a6b5c82251041"
+        },
+        "binding": {
+          "file": "rendering/compiled.py",
+          "sha256": "b3a2bbf0a4c171065f495d721be11404ee290c9a8c56065a9cd169e8db26677b"
+        },
+        "library_sha256": "8a91475e5be8e124ae0a27a7555a4dc68d5714684a41ab66f6ffa536780a9932",
+        "build_record_sha256": "052a67084b82f34d6a5fc3f52b1df1e1942d490c6281fd891317fc5e0847efa7",
+        "build": {
+          "compiler": "clang++",
+          "compiler_version": [
+            "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+            "Target: arm64-apple-darwin27.2.0",
+            "Thread model: posix"
+          ],
+          "flags": [
+            "-std=c++17",
+            "-O2",
+            "-fPIC",
+            "-fno-fast-math",
+            "-ffp-contract=off",
+            "-dynamiclib"
+          ],
+          "architecture": "arm64"
+        },
+        "host": {
+          "system": "Darwin",
+          "machine": "arm64",
+          "translated": false,
+          "chip": "Apple M4",
+          "platform": "macOS-27.2.1-arm64-arm-64bit",
+          "python": "3.12.12"
+        },
+        "evidence": {
+          "pilot_manifest_sha256": "72b49662d20f04ae0d0247bb96eeab42c44e0acab7f2b3edcbbb66ae083cba5e",
+          "pilot_binding_sha256": "0b6f858ad142b45067a192639594bc5559a252514aeb090068fde15d74c49ccd",
+          "development_manifest_sha256": "a541722080cbf14c9a5ea1e795a87abba0097c1ccc940e67bcc50b1071d719f9",
+          "development_validation_sha256": "913972133177c451dd060fcc04e8198009520df4e9c35ed9a6ed4b410a1209df",
+          "development_comparisons": 27580,
+          "source_link": "The build record names the source by path, without its hash, and does not prove which source produced the library. The pilot manifest links the source and the library by observation: it recorded both hashes together after the build."
+        },
+        "replacement": "another build, including a rebuild from the same source, needs a new build record that contains the source hash and its own synthetic and full development qualification",
+        "other_hosts": "each needs a separate qualification; an architecture name is not sufficient"
+      },
+      "execution_guard": {
+        "check": "scope, source, binding, library, build record, reference, host and the local qualification record are verified before the library is loaded or output is written; a missing or different value stops the run",
+        "library_load": "each process loads exactly the bytes it hashed",
+        "operator_attestation": "required before activation, because the original records do not identify the machine",
+        "compilation": "never implicit",
+        "fallback": "none; no renderer is substituted for a run, category, view or proposal",
+        "resume": "only with the same specification fingerprint and renderer qualification",
+        "reference_runs": "the Python renderer runs under its own specification and run identity",
+        "development_features": "fresh outputs of the configured renderer for both development categories; features produced under an earlier specification are read-only comparison references, with no relabeling, reuse bridge or mixing",
+        "comparison_records": "never enter features, labels, fitting, predictions or decisions"
+      },
+      "reserved_parity": {
+        "timing": "after separate authorization, before any reserved feature is published and before any model is fitted",
+        "population": "valid proposals on admitted views of every planned reserved scene",
+        "order": "canonical inventory order, which is the order of each scene's view list, then zero-based proposal index; view numbers are never sorted",
+        "positions": [
+          "0",
+          "floor((n - 1) / 2)",
+          "n - 1"
+        ],
+        "repeated_positions": "kept once",
+        "max_checks_per_scene": 3,
+        "selection_inputs": {
+          "views": [
+            "view_key",
+            "view_status",
+            "n_proposals"
+          ],
+          "proposals": [
+            "candidate_key",
+            "view_key",
+            "candidate_index0",
+            "valid_transform",
+            "transform_reasons"
+          ]
+        },
+        "binding": "the ordered keys and the ordered valid inventory are hashed before rendering",
+        "empty_scene": "recorded with no key only if its admitted views were read and counted",
+        "missing_scene": "a planned scene without a listed or admitted view stops the run",
+        "category_without_key": "blocks the run",
+        "exact": [
+          "shape",
+          "dtype",
+          "silhouette",
+          "background",
+          "depth",
+          "skipped triangles",
+          "native classes",
+          "support",
+          "neighbouring agreement bands",
+          "fractions",
+          "eligibility",
+          "crop",
+          "signed tensor"
+        ],
+        "undefined_values": "undefined for one renderer only if undefined for both",
+        "failure": "a mismatch, a missing comparison or an unresolved boundary stops the run before publication or training; the evidence is kept and returned for review",
+        "prohibited": [
+          "timing comparison",
+          "tuning or threshold adjustment",
+          "method selection",
+          "outcome review",
+          "automatic change of renderer"
+        ],
+        "interpretation": "a passing sample does not prove equivalence for every reserved proposal"
+      },
       "isolation": "each candidate is rendered alone",
       "near_z_mm": 1e-06
     },
@@ -913,7 +1031,56 @@
     "training_labels": "only the six training categories of the fold",
     "target_label_isolation": "target labels are unavailable to preprocessing, fitting, prediction and decisions",
     "sealing": "all five folds seal predictions, winners and executable decisions before any outcome is computed",
-    "integrity_checks": "keys, shapes, finiteness, ranges and hashes only",
+    "integrity_checks": {
+      "rule": "keys, shapes, finiteness, ranges and hashes only",
+      "exception": {
+        "applies_to": "geometry.renderer.reserved_parity only; the rule holds everywhere else",
+        "allows": "exact comparison of the two renderers on the predeclared sample",
+        "planned_scenes": 45,
+        "max_checks_per_scene": 3,
+        "max_checks": 135,
+        "renderer_choice": "fixed from synthetic and development evidence before any reserved check",
+        "authorization": "a separately authorized run under this version once it is frozen",
+        "decided_by": [
+          "equality",
+          "coverage"
+        ],
+        "excludes": [
+          "labels",
+          "timing",
+          "tuning",
+          "alternative selection",
+          "performance summaries"
+        ],
+        "failure": "stops before publishing features or fitting; no change of renderer",
+        "later_changes": "explicit review and disclosure under execution.post_freeze_corrections"
+      }
+    },
+    "structural_evidence": {
+      "source": {
+        "version": 3,
+        "specification_fingerprint": "a7aaf4a915e387eb991a511348c1dd95e76d2777370d4aa138d1bb3d92727ad5"
+      },
+      "reusable_conditions": [
+        "source_identity",
+        "inventory_reconciliation",
+        "axis_measurement",
+        "screw_sampling",
+        "frame_alignment",
+        "shared_arrangements",
+        "visibility_encoding"
+      ],
+      "requires": "a separate compatibility record for this version that verifies the content and coverage of the original evidence and shows, per condition, that its code, settings and criteria are unchanged",
+      "original_identity": "original evidence is never edited or renamed and keeps the specification, lock, run and geometry record it was measured under",
+      "before_use": "the current inputs are compared with the original archive, CAD and calibration identities, including every extracted file",
+      "separate_requirement": "additional scene folders are checked apart from the inventory",
+      "never_inherited": [
+        "isolated_reconstruction",
+        "bounded_memory_cache",
+        "geometry.renderer.reserved_parity"
+      ],
+      "unverified": "blocks transfer; an earlier pass flag is not evidence for this version"
+    },
     "restart": "reuse a completed fold or seed only when specification, input and output fingerprints match",
     "mismatch": "fail without overwriting",
     "incomplete_output": "discard and recompute the incomplete unit",

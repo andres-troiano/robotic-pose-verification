@@ -6,7 +6,6 @@ import json
 
 import pytest
 
-from pose_verification.datasets.archives import sha256_file
 from pose_verification.evaluation import run_guard
 from pose_verification.evaluation.isolated_features import (
     iter_view_candidates,
@@ -18,23 +17,21 @@ from pose_verification.protocol.preflight import validate_preflight_request
 from pose_verification.protocol.renderer_amendment import (
     PERMITTED_CHANGES,
     AmendmentError,
-    build_draft,
-    check_draft,
-    draft_digest,
     require_amendment_scope,
     semantic_diff,
 )
 from pose_verification.rendering.depth import render_depth
+from pose_verification.rendering.qualification import DEPTH_SHA256
 
 
 @pytest.fixture
-def current():
+def base():
+    return active.packaged_reference_renderer_specification()
+
+
+@pytest.fixture
+def proposed():
     return active.packaged_specification()
-
-
-@pytest.fixture
-def draft(current):
-    return build_draft(current)
 
 
 def _set(payload, dotted: str, value) -> None:
@@ -44,25 +41,23 @@ def _set(payload, dotted: str, value) -> None:
     payload[last] = value
 
 
-def test_draft_changes_only_the_permitted_fields(current, draft) -> None:
-    assert {item["field"]: item["change"] for item in draft["diff"]} == PERMITTED_CHANGES
-    restored = copy.deepcopy(draft["proposed"])
-    for name in ("version", "status", "unresolved_choices"):
-        restored[name] = current[name]
-    restored["geometry"]["renderer"] = current["geometry"]["renderer"]
-    restored["execution"]["integrity_checks"] = current["execution"]["integrity_checks"]
-    assert restored == current
+def test_active_version_changes_only_the_permitted_fields(base, proposed) -> None:
+    diff = require_amendment_scope(proposed)
+    assert {item["field"]: item["change"] for item in diff} == PERMITTED_CHANGES
+    restored = copy.deepcopy(proposed)
+    restored["version"] = base["version"]
+    restored["geometry"]["renderer"] = base["geometry"]["renderer"]
+    restored["execution"]["integrity_checks"] = base["execution"]["integrity_checks"]
+    del restored["execution"]["structural_evidence"]
+    assert restored == base
     for name in ("isolation", "near_z_mm"):
-        assert draft["proposed"]["geometry"]["renderer"][name] == current["geometry"]["renderer"][name]
+        assert proposed["geometry"]["renderer"][name] == base["geometry"]["renderer"][name]
 
 
-def test_drafting_leaves_the_active_specification_and_renderer_unchanged(current, draft) -> None:
-    assert active.fingerprint(current) == run_guard.SPEC_FINGERPRINT
-    assert active.packaged_specification() == active.build_specification()
-    active.require_frozen(active.packaged_specification())
+def test_joint_alignment_and_default_calls_stay_on_the_reference_renderer(proposed) -> None:
     for function in (iter_view_candidates, reconstruct_view_features):
         assert inspect.signature(function).parameters["render_fn"].default is render_depth
-    assert draft["proposed"]["geometry"]["renderer"]["reference"]["sha256"] == run_guard.DEPTH_SHA256
+    assert proposed["geometry"]["renderer"]["reference"]["sha256"] == DEPTH_SHA256
 
 
 @pytest.mark.parametrize(
@@ -88,16 +83,16 @@ def test_drafting_leaves_the_active_specification_and_renderer_unchanged(current
         ("preflight_conditions", []),
     ],
 )
-def test_changed_scientific_setting_is_rejected(current, draft, field, value) -> None:
-    _set(draft["proposed"], field, value)
+def test_changed_scientific_setting_is_rejected(proposed, field, value) -> None:
+    _set(proposed, field, value)
     with pytest.raises(AmendmentError, match=f"unrelated change: modified {field}"):
-        require_amendment_scope(current, draft["proposed"])
+        require_amendment_scope(proposed)
 
 
-def test_integrity_exception_keeps_the_rule_and_is_bounded(current, draft) -> None:
-    proposed = draft["proposed"]["execution"]["integrity_checks"]
-    assert proposed["rule"] == current["execution"]["integrity_checks"]
-    exception = proposed["exception"]
+def test_integrity_exception_keeps_the_rule_and_is_bounded(base, proposed) -> None:
+    checks = proposed["execution"]["integrity_checks"]
+    assert checks["rule"] == base["execution"]["integrity_checks"]
+    exception = checks["exception"]
     assert exception["max_checks"] == 135 and exception["max_checks_per_scene"] == 3
     assert exception["decided_by"] == ["equality", "coverage"]
     assert "labels" in exception["excludes"] and "timing" in exception["excludes"]
@@ -118,68 +113,51 @@ def test_integrity_exception_keeps_the_rule_and_is_bounded(current, draft) -> No
         ("geometry.renderer.qualification.host.chip", "Apple M5"),
         ("geometry.renderer.reserved_parity.positions", ["0"]),
         ("geometry.renderer.execution_guard.fallback", "python"),
-        ("unresolved_choices", [{"choice": "none", "detail": "nothing is open"}]),
+        ("execution.structural_evidence", {}),
     ],
 )
-def test_broader_value_in_a_permitted_field_is_rejected(current, draft, field, value) -> None:
-    _set(draft["proposed"], field, value)
+def test_broader_value_in_a_permitted_field_is_rejected(proposed, field, value) -> None:
+    _set(proposed, field, value)
     with pytest.raises(AmendmentError, match=f"proposed value differs on {field}"):
-        require_amendment_scope(current, draft["proposed"])
+        require_amendment_scope(proposed)
 
 
-def test_removed_added_and_absent_fields_are_rejected(current, draft) -> None:
-    removed = copy.deepcopy(draft["proposed"])
+def test_removed_added_and_absent_fields_are_rejected(proposed) -> None:
+    removed = copy.deepcopy(proposed)
     del removed["ledger"]["off_image"]
     with pytest.raises(AmendmentError, match="removed ledger.off_image"):
-        require_amendment_scope(current, removed)
-    added = copy.deepcopy(draft["proposed"])
+        require_amendment_scope(removed)
+    added = copy.deepcopy(proposed)
     added["geometry"]["renderer"]["fallback"] = "python"
     with pytest.raises(AmendmentError, match="added geometry.renderer.fallback"):
-        require_amendment_scope(current, added)
-    absent = copy.deepcopy(draft["proposed"])
+        require_amendment_scope(added)
+    absent = copy.deepcopy(proposed)
     del absent["geometry"]["renderer"]["execution_guard"]
     with pytest.raises(AmendmentError, match="absent: geometry.renderer.execution_guard"):
-        require_amendment_scope(current, absent)
+        require_amendment_scope(absent)
 
 
-def test_stored_draft_must_equal_a_fresh_derivation(current, draft) -> None:
-    check_draft(json.loads(json.dumps(draft)), current)
-    for field, value in (
-        ("schema", "renderer_specification"),
-        ("runnable", True),
-        ("evidence.development_comparison.mismatches", 1),
+def _unissued_draft(proposed) -> dict:
+    """The earlier draft had no evidence policy and still listed its open choice."""
+
+    draft = copy.deepcopy(proposed)
+    del draft["execution"]["structural_evidence"]
+    draft["status"] = "draft"
+    draft["unresolved_choices"] = [{"choice": "preflight reuse", "detail": "undecided"}]
+    return draft
+
+
+def test_relabeled_draft_or_base_cannot_become_the_active_version(base, proposed, tmp_path) -> None:
+    draft = _unissued_draft(proposed)
+    relabeled = {**draft, "status": "frozen", "unresolved_choices": []}
+    for number, payload in enumerate(
+        [draft, relabeled, {**relabeled, "version": 3}, base, {**base, "version": 4}]
     ):
-        altered = copy.deepcopy(draft)
-        _set(altered, field, value)
-        assert draft_digest(altered) != draft["draft_digest"]
-        with pytest.raises(AmendmentError, match=f"differs on {field}"):
-            check_draft(altered, current)
-
-
-def test_draft_digest_is_not_a_specification_fingerprint(draft) -> None:
-    body = {name: value for name, value in draft.items() if name != "draft_digest"}
-    assert draft["draft_digest"] == draft_digest(draft)
-    assert draft["draft_digest"] not in {
-        active.fingerprint(draft["proposed"]),
-        active.fingerprint(body),
-        draft["current"]["fingerprint"],
-    }
-
-
-def _issued(draft, version: int):
-    proposed = copy.deepcopy(draft["proposed"])
-    proposed.update({"version": version, "status": "frozen", "unresolved_choices": []})
-    return proposed
-
-
-def test_draft_cannot_satisfy_the_active_freeze_and_launch_checks(
-    draft, tmp_path, monkeypatch
-) -> None:
-    variants = [draft, draft["proposed"], _issued(draft, 3), _issued(draft, 4)]
-    for number, payload in enumerate(variants):
         for check in (active.validate_specification, active.require_frozen, active.bind_settings):
             with pytest.raises(ValueError):
                 check(payload)
+        with pytest.raises(AmendmentError):
+            require_amendment_scope(payload)
         with pytest.raises(ValueError):
             synthetic_certification(payload)
         with pytest.raises(ValueError):
@@ -192,21 +170,14 @@ def test_draft_cannot_satisfy_the_active_freeze_and_launch_checks(
             )
         stored = tmp_path / f"payload_{number}.json"
         stored.write_text(json.dumps(payload), encoding="utf-8")
-        design = tmp_path / "design.md"
-        design.write_text("synthetic design\n", encoding="utf-8")
-        monkeypatch.setattr(run_guard, "DESIGN_SHA256", sha256_file(design))
-        with pytest.raises(ValueError, match="specification"):
+        with pytest.raises(ValueError):
             run_guard.verify_locked_identities(
                 workspace=tmp_path,
                 specification_path=stored,
                 lock_path=tmp_path / "absent_lock.json",
-                design_path=design,
+                design_path=tmp_path / "absent_design.md",
             )
     assert not (tmp_path / "preflight").exists()
-    # Raising the installed version alone would still leave the draft unfrozen and different.
-    monkeypatch.setattr(active, "VERSION", 4)
-    with pytest.raises(ValueError, match="geometry.renderer"):
-        active.require_frozen(draft["proposed"])
 
 
 def test_semantic_diff_separates_number_types_and_reports_both_values() -> None:

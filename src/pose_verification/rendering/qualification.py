@@ -18,15 +18,13 @@ import platform
 import numpy as np
 
 from pose_verification.datasets.archives import sha256_file
-from pose_verification.evaluation.run_guard import (
-    CANDIDATE_SOURCE_SHA256,
-    COMPILED_BINDING_SHA256,
-    DEPTH_SHA256,
-    PILOT_LIBRARY_SHA256,
-)
 from pose_verification.preprocessing.storage import fingerprint
 from pose_verification.rendering.compiled import COMPILE_FLAGS
 
+DEPTH_SHA256 = "60c2d98b384a8cee5b1f9ae420716c1a52f63c20cc6ce9614a569bd5648f2d42"
+CANDIDATE_SOURCE_SHA256 = "f41d5d356121f8b541d0e782ff6a1c9794a71a697bc31b27343a6b5c82251041"
+COMPILED_BINDING_SHA256 = "b3a2bbf0a4c171065f495d721be11404ee290c9a8c56065a9cd169e8db26677b"
+PILOT_LIBRARY_SHA256 = "8a91475e5be8e124ae0a27a7555a4dc68d5714684a41ab66f6ffa536780a9932"
 RECORD_SCHEMA = "renderer_local_qualification_v1"
 SOURCE_LINK = (
     "The build record names the source by path, without its hash, and does not prove which "
@@ -219,8 +217,12 @@ def require_qualified_build(
     build_record: Path | None,
     local_record: Path | None,
     observed_host: Mapping[str, object] | None = None,
+    require_attestation: bool = False,
 ) -> dict[str, object]:
-    """Stop unless the build, host and local record match, then return the renderer identity."""
+    """Stop unless the build, host and local record match, then return the renderer identity.
+
+    Any run on real data must set ``require_attestation``.
+    """
 
     observed = observe_host() if observed_host is None else dict(observed_host)
     problems = [
@@ -232,6 +234,8 @@ def require_qualified_build(
         problems.append("local qualification record is missing or unreadable")
     elif {k: v for k, v in record.items() if k != "operator_attestation"} != expected_record(observed):
         problems.append("local qualification record does not describe this build and environment")
+    elif require_attestation:
+        problems.extend(activation_problems(record))
     if problems:
         raise QualificationError("; ".join(problems))
     return {
@@ -247,7 +251,7 @@ def require_qualified_build(
 
 
 def activation_problems(record: Mapping[str, object]) -> list[str]:
-    """List what a local record still lacks before a future frozen version could rely on it."""
+    """List what a local record still lacks before a run on real data could rely on it."""
 
     attestation = record.get("operator_attestation")
     if (

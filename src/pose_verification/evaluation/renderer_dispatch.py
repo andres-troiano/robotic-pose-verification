@@ -1,7 +1,9 @@
 """Choose and open the renderer used by the reconstruction worker.
 
-The Python renderer is the only choice for real data. The compiled renderer can
-be selected for the generated synthetic tree alone.
+The Python renderer is the default for synthetic fixtures. The compiled renderer is
+selected for the generated synthetic tree, or for development data after the frozen
+specification, its issued lock and an attested local qualification were verified.
+No selection exists for reserved data.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import tempfile
 from pose_verification.datasets.inference_view import ScopeError
 from pose_verification.datasets.synthetic_scenes import require_synthetic_inputs
 from pose_verification.evaluation.run_guard import DEPTH_SHA256, IdentityError
+from pose_verification.protocol.specification import fingerprint, packaged_specification
 from pose_verification.rendering.compiled import CompiledDepthLibrary, render_depth_compiled
 from pose_verification.rendering.depth import render_depth
 from pose_verification.rendering.qualification import require_qualified_build
@@ -32,6 +35,7 @@ class RendererSelection:
 
     identity: Mapping[str, str] = field(default_factory=lambda: dict(PYTHON_IDENTITY))
     library_path: str | None = None
+    scope: str = "synthetic"
 
     @property
     def compiled(self) -> bool:
@@ -56,11 +60,41 @@ def select_compiled_renderer(
     """Check scope, build and host before any library is loaded or output is created."""
 
     if scope != "synthetic":
-        raise ScopeError(f"the compiled renderer cannot produce features in {scope} scope")
+        raise ScopeError(f"this entry point cannot produce compiled features in {scope} scope")
     identity = require_qualified_build(
         library=library, build_record=build_record, local_record=local_record
     )
     return RendererSelection(identity=identity, library_path=str(library))
+
+
+def activate_development_renderer(
+    *,
+    scope: str,
+    identities: Mapping[str, object],
+    library: Path | None,
+    build_record: Path | None,
+    local_record: Path | None,
+) -> RendererSelection:
+    """Select the compiled renderer for development data, or stop.
+
+    ``identities`` is the result of ``verify_locked_identities``. The library is hashed
+    here and loaded only by the worker.
+    """
+
+    if scope != "development":
+        raise ScopeError(f"the frozen renderer is not enabled in {scope} scope")
+    if (
+        identities.get("locked_sources_match") is not True
+        or identities.get("specification_fingerprint") != fingerprint(packaged_specification())
+    ):
+        raise IdentityError("the compiled renderer needs the verified frozen specification")
+    identity = require_qualified_build(
+        library=library,
+        build_record=build_record,
+        local_record=local_record,
+        require_attestation=True,
+    )
+    return RendererSelection(identity=identity, library_path=str(library), scope=scope)
 
 
 class ActiveRenderer:
@@ -69,6 +103,9 @@ class ActiveRenderer:
     def __init__(self, selection: RendererSelection) -> None:
         self.identity = dict(selection.identity)
         self.compiled = selection.compiled
+        self.scope = selection.scope
+        if self.compiled and self.scope not in ("synthetic", "development"):
+            raise ScopeError(f"the compiled renderer cannot run in {self.scope} scope")
         self.native_calls = 0
         self.render: Callable = render_depth
         if selection.compiled:
@@ -80,9 +117,9 @@ class ActiveRenderer:
     def check_inputs(
         self, root: Path, paths: Mapping[str, Path], hashes: Mapping[str, str]
     ) -> None:
-        """Refuse compiled rendering of anything but the generated synthetic files."""
+        """Outside development, refuse compiled rendering of anything but generated files."""
 
-        if self.compiled:
+        if self.compiled and self.scope == "synthetic":
             require_synthetic_inputs(root, paths, hashes)
 
     def _render_compiled(self, mesh, object_to_camera, intrinsics):

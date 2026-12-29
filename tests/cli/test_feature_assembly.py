@@ -21,12 +21,29 @@ from pose_verification.preprocessing.worker import FAULT_PARTIAL, FAULT_UNACKNOW
 
 from feature_fixtures import (
     every_scene_views,
+    install_stand_in_build,
+    install_stand_in_renderer,
     locked_identity_record,
     recorded_opens,
     write_development_fixture,
 )
 
 pytestmark = pytest.mark.usefixtures("stand_in_identities")
+
+
+BUILD: dict[str, Path] = {}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def development_build(tmp_path_factory):
+    """Development scope always uses the compiled path, here with a stand-in native call."""
+
+    with pytest.MonkeyPatch.context() as patch:
+        folder = tmp_path_factory.mktemp("build")
+        BUILD.update(install_stand_in_build(folder, patch, attested_by="synthetic operator"))
+        install_stand_in_renderer(patch)
+        yield
+        BUILD.clear()
 
 
 def _assemble(root: Path, output: Path, *extra: str) -> int:
@@ -37,7 +54,10 @@ def _assemble(root: Path, output: Path, *extra: str) -> int:
             "--output-dir", str(output),
             "--specification", "unused",
             "--lock", "unused",
-            "--skip-candidate",
+            "--workers", "1",
+            "--library", str(BUILD["library"]),
+            "--build-record", str(BUILD["build_record"]),
+            "--local-record", str(BUILD["local_record"]),
             *extra,
         ]
     )
@@ -48,7 +68,7 @@ def _json(path: Path):
 
 
 @pytest.fixture(scope="module")
-def runs(tmp_path_factory):
+def runs(tmp_path_factory, development_build):
     """A small tree covering all scenes, one uninterrupted run and one stopped after reconstruction."""
 
     base = tmp_path_factory.mktemp("assembly")

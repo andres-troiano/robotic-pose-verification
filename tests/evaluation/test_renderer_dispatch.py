@@ -76,7 +76,7 @@ def _process(root, shards, view, resume=False) -> dict:
 @pytest.mark.parametrize("scope", ["development", "transfer", "measured", ""])
 def test_real_scope_is_refused_before_any_file_is_opened(tmp_path, scope) -> None:
     names = ("library", "build_record", "local_record")
-    with recorded_opens() as opened, pytest.raises(ScopeError, match="cannot produce features"):
+    with recorded_opens() as opened, pytest.raises(ScopeError, match="cannot produce compiled features"):
         select_compiled_renderer(scope=scope, **{name: tmp_path / name for name in names})
     assert opened == []
 

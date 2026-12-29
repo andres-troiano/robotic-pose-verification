@@ -1,7 +1,7 @@
-"""Exact renderer comparison that must pass before synthetic compiled features exist.
+"""Exact renderer comparison that must pass before compiled features exist.
 
-The check reads the generated synthetic tree only. It is not a runner for
-reserved data.
+The check samples the synthetic or development views of one run. It is not a runner
+for reserved data, and its evidence names its scope so it cannot stand in for another.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 
 from pose_verification.datasets.inference_view import (
+    InferenceView,
     camera_is_admitted,
     inference_paths,
     load_view_inference,
@@ -20,6 +21,7 @@ from pose_verification.evaluation.alignment import VERIFIED_OBJECT_TO_WORLD, as_
 from pose_verification.evaluation.feature_store import feature_input_hashes
 from pose_verification.evaluation.renderer_dispatch import ActiveRenderer, RendererSelection
 from pose_verification.evaluation.renderer_parity import (
+    COMPARISON_CODE,
     compare_proposal,
     select_parity_sample,
     summarize_parity,
@@ -33,11 +35,6 @@ from pose_verification.rendering.depth import render_depth
 from pose_verification.rendering.qualification import packaged_hashes
 
 PARITY_FILE = "renderer_parity.json"
-COMPARISON_CODE = (
-    "evaluation/renderer_parity.py",
-    "evaluation/renderer_rehearsal.py",
-    "rendering/compare.py",
-)
 
 
 def require_parity(
@@ -48,6 +45,7 @@ def require_parity(
     meshes: Mapping[str, TriangleMesh],
     intrinsics: CameraIntrinsics,
     selection: RendererSelection,
+    specification_fingerprint: str,
 ) -> dict[str, object]:
     """Compare the renderers once, or verify the stored comparison. Failure is final.
 
@@ -57,26 +55,38 @@ def require_parity(
     if not selection.compiled:
         raise IdentityError("parity compares the compiled renderer with the reference")
     renderer = ActiveRenderer(selection)
-    scenes = {}
-    for view in inventory:
+    planned = list(dict.fromkeys((view.category, view.scene) for view in inventory))
+    listed = {view.view_key: view for view in inventory}
+
+    def load(key: str):
+        view = listed[key]
         paths = inference_paths(root, view)
         renderer.check_inputs(root, paths, feature_input_hashes(paths))
-        scenes[view.view_key] = load_view_inference(
+        return load_view_inference(
             root, view, mesh=meshes[view.category], intrinsics=intrinsics, view_listed=True
         )
-    sample = select_parity_sample(
-        *_inventory_rows(scenes),
-        planned_scenes=list(dict.fromkeys((view.category, view.scene) for view in inventory)),
-    )
+
+    views, proposals = [], []
+    for key in listed:
+        # Only the inventory rows are kept, so a full cohort never stays in memory.
+        view_row, proposal_rows = _inventory_rows(key, load(key))
+        views.append(view_row)
+        proposals.extend(proposal_rows)
+    sample = select_parity_sample(views, proposals, planned_scenes=planned)
     bound = {
-        "schema": "synthetic_renderer_parity_v1",
+        "schema": "renderer_parity_evidence",
+        "scope": selection.scope,
+        "specification_fingerprint": specification_fingerprint,
         "renderer_identity": dict(selection.identity),
         "comparison_code": packaged_hashes(COMPARISON_CODE),
         "selection": sample,
     }
     path = Path(path)
     if not path.exists():
-        comparisons = [_compare(key, scenes, renderer) for key in sample["candidate_keys"]]
+        comparisons = [
+            _compare(key, load(key.rsplit("|", 1)[0]), renderer)
+            for key in sample["candidate_keys"]
+        ]
         if renderer.native_calls != len(comparisons):
             raise IdentityError("native calls do not match the parity sample")
         body = {
@@ -102,36 +112,30 @@ def require_parity(
     return stored
 
 
-def _inventory_rows(scenes: Mapping[str, object]) -> tuple[list[dict], list[dict]]:
-    """Describe views and proposals without labels, scores or renders."""
+def _inventory_rows(key: str, scene: InferenceView) -> tuple[dict, list[dict]]:
+    """Describe one view and its proposals without labels, scores or renders."""
 
-    views, proposals = [], []
-    for key, scene in scenes.items():
-        admitted = camera_is_admitted(scene)
-        views.append(
-            {
-                "view_key": key,
-                "view_status": "admitted" if admitted else "excluded",
-                "n_proposals": len(scene.predictions_world) if admitted else None,
-            }
-        )
-        if admitted:
-            proposals.extend(
-                {
-                    "candidate_key": f"{key}|{item.index0}",
-                    "view_key": key,
-                    "candidate_index0": item.index0,
-                    "valid_transform": bool(item.check.valid),
-                    "transform_reasons": list(item.check.reasons),
-                }
-                for item in scene.predictions_world
-            )
-    return views, proposals
+    admitted = camera_is_admitted(scene)
+    view = {
+        "view_key": key,
+        "view_status": "admitted" if admitted else "excluded",
+        "n_proposals": len(scene.predictions_world) if admitted else None,
+    }
+    proposals = [
+        {
+            "candidate_key": f"{key}|{item.index0}",
+            "view_key": key,
+            "candidate_index0": item.index0,
+            "valid_transform": bool(item.check.valid),
+            "transform_reasons": list(item.check.reasons),
+        }
+        for item in (scene.predictions_world if admitted else ())
+    ]
+    return view, proposals
 
 
-def _compare(key: str, scenes: Mapping[str, object], renderer: ActiveRenderer) -> dict[str, object]:
-    view_key, index = key.rsplit("|", 1)
-    scene = scenes[view_key]
+def _compare(key: str, scene: InferenceView, renderer: ActiveRenderer) -> dict[str, object]:
+    index = key.rsplit("|", 1)[1]
     prediction = next(item for item in scene.predictions_world if item.index0 == int(index))
     pose = object_to_camera(
         scene.camera_pose_world,

@@ -42,6 +42,7 @@ def test_fingerprint_is_independent_of_formatting(tmp_path) -> None:
         (("uncertainty", "seed"), 1),
         (("version",), 1),
         (("version",), 2),
+        (("version",), 3),
         (("status",), "draft"),
     ],
 )

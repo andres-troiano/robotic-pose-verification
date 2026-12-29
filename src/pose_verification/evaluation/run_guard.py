@@ -10,26 +10,30 @@ import shutil
 import sys
 from pathlib import Path
 
+import pose_verification
 from pose_verification.datasets.archives import sha256_file
 from pose_verification.datasets.inference_view import require_development_scope
+from pose_verification.protocol.freeze import (
+    PACKAGE,
+    lock_problems,
+    packaged_issuance,
+    unlisted_sources,
+)
 from pose_verification.protocol.specification import (
     fingerprint,
     load_specification,
     require_frozen,
-    validate_specification,
 )
 from pose_verification.rendering.compiled import COMPILE_FLAGS, candidate_source_path
 from pose_verification.rendering.depth import render_depth
 from pose_verification.rendering.observer import default_renderer_is_python
+from pose_verification.rendering.qualification import (
+    CANDIDATE_SOURCE_SHA256,
+    COMPILED_BINDING_SHA256,
+    DEPTH_SHA256,
+    PILOT_LIBRARY_SHA256,
+)
 
-DESIGN_SHA256 = "6caf573b4793bc2ef9d702fa982408b16d109865668524816e2389cb14e133a6"
-SPEC_FINGERPRINT = "a7aaf4a915e387eb991a511348c1dd95e76d2777370d4aa138d1bb3d92727ad5"
-LOCK_SHA256 = "60223f6b7004bdfa0258f9ac56689f95e0bab975674cf4569a60f1cd07148e6f"
-DEPTH_SHA256 = "60c2d98b384a8cee5b1f9ae420716c1a52f63c20cc6ce9614a569bd5648f2d42"
-CANDIDATE_SOURCE_SHA256 = "f41d5d356121f8b541d0e782ff6a1c9794a71a697bc31b27343a6b5c82251041"
-COMPILED_BINDING_SHA256 = "b3a2bbf0a4c171065f495d721be11404ee290c9a8c56065a9cd169e8db26677b"
-PILOT_LIBRARY_SHA256 = "8a91475e5be8e124ae0a27a7555a4dc68d5714684a41ab66f6ffa536780a9932"
-EXPECTED_LOCKED_SOURCES = 88
 MIN_FREE_BYTES = 20 * 1024**3
 
 
@@ -43,33 +47,33 @@ def verify_locked_identities(
     specification_path: Path,
     lock_path: Path,
     design_path: Path,
+    issuance: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
+    """Check the frozen specification against its issued lock. This grants no run permission.
+
+    ``issuance`` replaces the packaged record only to check a staged candidate.
+    """
+
     workspace = Path(workspace)
-    design_hash = sha256_file(design_path)
-    if design_hash != DESIGN_SHA256:
-        raise IdentityError("design SHA-256 does not match the frozen identity")
     specification = load_specification(specification_path)
-    validate_specification(specification)
     require_frozen(specification)
     spec_fingerprint = fingerprint(specification)
-    if spec_fingerprint != SPEC_FINGERPRINT:
+    issued = packaged_issuance() if issuance is None else issuance
+    if spec_fingerprint != issued["specification_fingerprint"]:
         raise IdentityError("active specification fingerprint does not match")
     lock_hash = sha256_file(lock_path)
-    if lock_hash != LOCK_SHA256:
-        raise IdentityError("lock SHA-256 does not match the frozen identity")
+    if lock_hash != issued["lock_sha256"]:
+        raise IdentityError("lock SHA-256 does not match the issued identity")
     lock = json.loads(Path(lock_path).read_text(encoding="utf-8"))
-    sources = lock.get("source", {})
-    if len(sources) != EXPECTED_LOCKED_SOURCES:
-        raise IdentityError("lock inventory does not contain 88 sources")
-    mismatches = []
-    for relative, expected in sources.items():
-        path = workspace / relative
-        if not path.is_file() or sha256_file(path) != expected:
-            mismatches.append(relative)
-    if mismatches:
-        raise IdentityError(f"locked source hash conflict: {mismatches[0]}")
-    depth_path = workspace / "src/pose_verification/rendering/depth.py"
-    if sha256_file(depth_path) != DEPTH_SHA256:
+    problems = lock_problems(lock, workspace=workspace, specification=specification)
+    if problems:
+        raise IdentityError(problems[0])
+    if Path(pose_verification.__file__).resolve().parent != (workspace / PACKAGE).resolve():
+        raise IdentityError("the running package is not the locked source tree")
+    design_hash = sha256_file(design_path)
+    if design_hash != lock["design_sha256"]:
+        raise IdentityError("design SHA-256 does not match the frozen identity")
+    if sha256_file(workspace / PACKAGE / "rendering/depth.py") != DEPTH_SHA256:
         raise IdentityError("rendering/depth.py SHA-256 does not match the lock")
     if not default_renderer_is_python() or render_depth.__module__ != (
         "pose_verification.rendering.depth"
@@ -80,8 +84,9 @@ def verify_locked_identities(
         "specification_fingerprint": spec_fingerprint,
         "lock_sha256": lock_hash,
         "depth_sha256": DEPTH_SHA256,
-        "n_locked_sources": len(sources),
+        "n_locked_sources": len(lock["source"]),
         "locked_sources_match": True,
+        "unlisted_sources": unlisted_sources(lock, workspace),
         "default_renderer": "pose_verification.rendering.depth.render_depth",
     }
 
@@ -187,6 +192,7 @@ INPUT_FIELDS = (
     "renderer",
     "renderer_identity",
     "smoke_only",
+    "bounded_views_per_category",
     "skip_candidate",
     "preflight_sha256",
 )

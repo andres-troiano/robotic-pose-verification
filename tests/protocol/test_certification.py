@@ -3,8 +3,10 @@ import copy
 import pytest
 
 from pose_verification.protocol.certification import (
+    rebind_geometry_certification,
     require_certified_geometry,
     require_previous_certified_geometry,
+    require_rebound_geometry,
     synthetic_certification,
     validate_geometry_certification,
 )
@@ -16,6 +18,8 @@ from pose_verification.protocol.specification import (
     packaged_specification,
     require_frozen,
 )
+
+from evidence_fixtures import digest, geometry_source
 
 
 def _cad_record(spec):
@@ -91,3 +95,19 @@ def test_wrong_hash_stale_procedure_and_device_override_fail() -> None:
         bind_settings(spec, {"models.spatial.execution.device": "mps"})
     with pytest.raises(ValueError, match="contradicts"):
         bind_settings(spec, {"models.spatial.execution.device": "cuda"})
+
+
+def test_reference_renderer_geometry_is_rebound_without_a_new_measurement() -> None:
+    specification = packaged_specification()
+    source = geometry_source()
+    rebound = rebind_geometry_certification(source, digest(source), specification)
+    for name in ("cad", "measurements", "axis_transforms", "grid_sizes"):
+        assert rebound[name] == source[name]
+    assert rebound["rebound_from"]["measured_again"] is False
+    require_rebound_geometry(rebound, source, digest(source), specification)
+    with pytest.raises(ValueError, match="different specification"):
+        require_certified_geometry(specification, source)
+    with pytest.raises(ValueError):
+        rebind_geometry_certification(rebound, digest(rebound), specification)
+    with pytest.raises(ValueError, match="not the certified source"):
+        require_rebound_geometry(rebound, source, "0" * 64, specification)

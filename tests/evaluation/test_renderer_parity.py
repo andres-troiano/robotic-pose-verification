@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import ast
 import copy
 from functools import partial
+from importlib import resources
 import os
 from pathlib import Path
 import random
@@ -14,6 +16,7 @@ from pose_verification.datasets.robi_inventory import parse_listed_view_ids
 from pose_verification.evaluation.isolated_features import reconstruct_view_features
 from pose_verification.evaluation import renderer_parity
 from pose_verification.evaluation.renderer_parity import (
+    COMPARISON_CODE,
     PARITY_RULE,
     compare_proposal,
     planned_target_scenes,
@@ -330,3 +333,20 @@ def test_compiled_renderer_matches_at_the_reconstruction_dispatch_point(tmp_path
             continue
         for name, values in left.evidence.items():
             np.testing.assert_array_equal(values, right.evidence[name])
+
+
+def test_comparison_code_covers_every_module_that_supplies_or_compares_a_value() -> None:
+    """A parity pass is reused only with this code, so an import must not escape the list."""
+
+    package = resources.files("pose_verification")
+    guards = {
+        "evaluation/feature_store.py",
+        "evaluation/run_guard.py",
+        "rendering/qualification.py",
+    }
+    imported = set()
+    for name in ("evaluation/renderer_parity.py", "evaluation/renderer_rehearsal.py"):
+        for node in ast.walk(ast.parse(package.joinpath(name).read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ImportFrom) and node.module.startswith("pose_verification."):
+                imported.add(node.module.removeprefix("pose_verification.").replace(".", "/") + ".py")
+    assert imported - guards <= set(COMPARISON_CODE)

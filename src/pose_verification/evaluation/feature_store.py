@@ -32,6 +32,8 @@ FEATURE_OUTPUTS = (
 )
 COMPLETE_FILE = "COMPLETE.json"
 EXCLUDED_FILE = "EXCLUDED.json"
+FULL_COVERAGE = "every listed view of the requested inventory"
+BOUNDED_COVERAGE = "bounded rehearsal; never a full cohort"
 FAULT_PARTIAL = "partial"
 FAULT_UNACKNOWLEDGED = "unacknowledged"
 
@@ -218,6 +220,14 @@ def require_one_renderer(
     return published
 
 
+def require_full_cohort(cohort_dir: Path) -> None:
+    """Refuse the cohort of a bounded rehearsal wherever a complete one is expected."""
+
+    manifest = json.loads((Path(cohort_dir) / "cohort_manifest.json").read_text(encoding="utf-8"))
+    if manifest.get("coverage") == BOUNDED_COVERAGE:
+        raise IntegrityError(f"{cohort_dir} is a bounded rehearsal, not a full cohort")
+
+
 def require_cohort_sources(
     cohort_dir: Path,
     shards_dir: Path,
@@ -261,6 +271,7 @@ def assemble_feature_cohort(
     inventory: Sequence[ViewSpec],
     camera_policy: str = CAMERA_POLICY_GRAM,
     renderer: Mapping[str, str] = PYTHON_IDENTITY,
+    coverage: str = FULL_COVERAGE,
 ) -> dict[str, object]:
     """Publish a label-free cohort that the existing preprocessing bundle can read."""
 
@@ -321,6 +332,7 @@ def assemble_feature_cohort(
         "ppf_policy": PPF_POLICY_ORIENTED,
         "annotation_policy": "strict",
         "labels_present": False,
+        "coverage": coverage,
         "renderer_identity": dict(renderer),
         "n_listed_views": len(inventory),
         "n_admitted_views": len(admitted),

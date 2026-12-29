@@ -1,4 +1,4 @@
-"""Reconstruct isolated development features and optionally observe a candidate."""
+"""Reconstruct isolated features of development data or synthetic fixtures."""
 
 from __future__ import annotations
 
@@ -30,8 +30,11 @@ from pose_verification.datasets.synthetic_scenes import verify_synthetic_tree
 from pose_verification.evaluation.cache_consume import consume_development_cache
 from pose_verification.evaluation.development import read_csv
 from pose_verification.evaluation.feature_store import (
+    BOUNDED_COVERAGE,
+    FULL_COVERAGE,
     assemble_feature_cohort,
     require_cohort_sources,
+    require_full_cohort,
     require_one_renderer,
 )
 from pose_verification.evaluation.label_store import (
@@ -48,12 +51,14 @@ from pose_verification.evaluation.reconcile_features import (
     compare_signed_caches,
     key_coverage,
     reconcile_census,
+    recorded_census,
+    rows_of_views,
 )
 from pose_verification.evaluation.reconstruction_schedule import reconstruct_views
 from pose_verification.evaluation.renderer_dispatch import (
-    PYTHON_IDENTITY,
     Rehearsal,
     RendererSelection,
+    activate_development_renderer,
 )
 from pose_verification.evaluation.renderer_rehearsal import PARITY_FILE, require_parity
 from pose_verification.evaluation.run_accounting import (
@@ -97,14 +102,16 @@ SMOKE_EDGE_VIEWS = (
     "zigzag|1|Ensenso|PPF|10",
     "tube_fitting|1|Ensenso|PPF|10",
 )
+MAX_BOUNDED_VIEWS = 5
 STOP_REQUEST = {"reason": None}
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Reconstruct isolated development features from source. "
-            "Labels and candidate comparison stay outside the scientific path."
+            "Reconstruct isolated development features with the frozen compiled renderer, or "
+            "synthetic features with the Python reference. Labels stay outside the feature path "
+            "and reserved data cannot be selected."
         )
     )
     parser.add_argument("--scope", required=True)
@@ -117,6 +124,20 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--preflight-dir", type=Path, default=None)
     parser.add_argument("--historical-cohort", type=Path, default=None)
     parser.add_argument("--historical-cache", type=Path, default=None)
+    parser.add_argument("--library", type=Path, default=None, help="qualified compiled library")
+    parser.add_argument("--build-record", type=Path, default=None)
+    parser.add_argument(
+        "--local-record", type=Path, default=None, help="attested local qualification record"
+    )
+    parser.add_argument(
+        "--rehearse-views",
+        type=int,
+        default=None,
+        help=(
+            "development only: run the whole path on this many views of each category and "
+            "compare them with the historical outputs; the result is never a full cohort"
+        ),
+    )
     parser.add_argument("--candidate-library", type=Path, default=None)
     parser.add_argument("--compile-record", type=Path, default=None)
     parser.add_argument("--workers", type=int, default=1)
@@ -147,6 +168,10 @@ def main(argv: list[str] | None = None, *, rehearsal: Rehearsal | None = None) -
     if rehearsal is not None and (args.scope != "synthetic" or not args.skip_candidate):
         print("a rehearsal requires synthetic scope without a candidate observer", file=sys.stderr)
         return 1
+    problem = _renderer_request_problem(args) or _bounded_request_problem(args)
+    if problem:
+        print(problem, file=sys.stderr)
+        return 1
     if args.workers < 1 or args.workers > 4:
         print("workers must be between 1 and 4", file=sys.stderr)
         return 1
@@ -166,9 +191,32 @@ def main(argv: list[str] | None = None, *, rehearsal: Rehearsal | None = None) -
         return 1
 
 
+def _renderer_request_problem(args: argparse.Namespace) -> str | None:
+    build = (args.library, args.build_record, args.local_record)
+    if args.scope == "development":
+        if args.candidate_library is not None or args.compile_record is not None:
+            return "development features use the compiled renderer and have no candidate observer"
+        if any(value is None for value in build):
+            return "development scope requires --library, --build-record and --local-record"
+    elif any(value is not None for value in build):
+        return "a compiled build is accepted here in development scope only"
+    return None
+
+
+def _bounded_request_problem(args: argparse.Namespace) -> str | None:
+    if args.rehearse_views is None:
+        return None
+    if args.scope != "development" or args.smoke_only:
+        return "rehearse-views requires development scope without smoke-only"
+    if not 1 <= args.rehearse_views <= MAX_BOUNDED_VIEWS:
+        return f"rehearse-views must be between 1 and {MAX_BOUNDED_VIEWS}"
+    if args.historical_cohort is None or args.historical_cache is None:
+        return "rehearse-views requires --historical-cohort and --historical-cache"
+    return None
+
+
 def _run(args: argparse.Namespace, rehearsal: Rehearsal | None) -> int:
     started = time.perf_counter()
-    selection = RendererSelection() if rehearsal is None else rehearsal.selection
     workspace = args.workspace.resolve()
     identities = verify_locked_identities(
         workspace=workspace,
@@ -176,9 +224,21 @@ def _run(args: argparse.Namespace, rehearsal: Rehearsal | None) -> int:
         lock_path=args.lock,
         design_path=args.design if args.design.is_absolute() else workspace / args.design,
     )
+    # The renderer is activated before any scene is read, output is created or library is loaded.
+    if args.scope == "development":
+        selection = activate_development_renderer(
+            scope=args.scope,
+            identities=identities,
+            library=args.library,
+            build_record=args.build_record,
+            local_record=args.local_record,
+        )
+    else:
+        selection = RendererSelection() if rehearsal is None else rehearsal.selection
+    preflight_sha256 = _development_preflight(args.preflight_dir, identities)
     candidate = {"qualified": False, "reason": "candidate comparison skipped"}
     library_path = None
-    if not args.skip_candidate:
+    if not args.skip_candidate and args.scope != "development":
         library_path = args.candidate_library
         compile_record = args.compile_record
         candidate = verify_candidate_identities(
@@ -203,10 +263,15 @@ def _run(args: argparse.Namespace, rehearsal: Rehearsal | None) -> int:
 
     if rehearsal is not None:
         verify_synthetic_tree(args.root)
+    if args.historical_cohort is not None:
+        require_full_cohort(args.historical_cohort)
     disk = check_disk_space(workspace)
     inventory = listed_feature_inventory(args.root, scope=args.scope)
+    if args.rehearse_views is not None:
+        inventory = _first_views(inventory, args.rehearse_views)
     plan = ordered_plan([view.view_key for view in inventory], scope=args.scope)
-    smoke_keys = _smoke_keys(inventory) if args.scope == "development" else []
+    full_development = args.scope == "development" and args.rehearse_views is None
+    smoke_keys = _smoke_keys(inventory) if full_development else []
     selected = (
         [view for view in inventory if view.view_key in set(smoke_keys)]
         if args.smoke_only
@@ -225,6 +290,7 @@ def _run(args: argparse.Namespace, rehearsal: Rehearsal | None) -> int:
         "ordered_view_keys": plan["ordered_view_keys"],
         "smoke_view_keys": smoke_keys,
         "smoke_only": bool(args.smoke_only),
+        "bounded_views_per_category": args.rehearse_views,
         "skip_candidate": bool(args.skip_candidate or library_path is None),
         "camera_policy": CAMERA_POLICY_GRAM,
         "renderer": selection.identity["implementation"],
@@ -265,13 +331,10 @@ def _run(args: argparse.Namespace, rehearsal: Rehearsal | None) -> int:
         },
         "authorizes_outer_run": False,
         "marks_transfer_gates_complete": False,
-        "qualifies_real_run": args.scope == "development",
+        "qualifies_real_run": args.scope == "development" and args.rehearse_views is None,
+        "unlisted_sources": identities.get("unlisted_sources", []),
+        "preflight_sha256": preflight_sha256,
     }
-    if args.preflight_dir is not None:
-        preflight = json.loads((args.preflight_dir / "preflight.json").read_text(encoding="utf-8"))
-        if preflight.get("scope") != "development":
-            raise IdentityError("checked preflight is not a development rehearsal")
-        manifest["preflight_sha256"] = sha256_file(args.preflight_dir / "preflight.json")
     manifest["identity"] = identity_record(
         workspace=workspace, manifest=manifest, candidate=candidate
     )
@@ -325,6 +388,7 @@ def _run(args: argparse.Namespace, rehearsal: Rehearsal | None) -> int:
             meshes=meshes,
             intrinsics=intrinsics,
             selection=selection,
+            specification_fingerprint=identities["specification_fingerprint"],
         )
 
     provenance = {
@@ -453,6 +517,7 @@ def _run(args: argparse.Namespace, rehearsal: Rehearsal | None) -> int:
         log_path=log_path,
         telemetry=telemetry,
         rehearsal=rehearsal,
+        selection=selection,
     )
     status = _status_payload(
         args,
@@ -484,9 +549,11 @@ def _assemble_and_maybe_validate(
     log_path: Path,
     telemetry: RunTelemetry,
     rehearsal: Rehearsal | None,
+    selection: RendererSelection,
 ) -> dict[str, object]:
     telemetry.stage = "assembly"
-    renderer = PYTHON_IDENTITY if rehearsal is None else rehearsal.selection.identity
+    renderer = selection.identity
+    bounded = args.rehearse_views is not None
     cohort_dir = output_dir / "cohort"
     assemble_started = time.perf_counter()
     reused_stages = []
@@ -499,6 +566,7 @@ def _assemble_and_maybe_validate(
             shards_dir=shards_dir,
             inventory=inventory,
             renderer=renderer,
+            coverage=BOUNDED_COVERAGE if bounded else FULL_COVERAGE,
         )
     assemble_s = time.perf_counter() - assemble_started
     if args.scope == "synthetic" and rehearsal is None:
@@ -622,6 +690,7 @@ def _assemble_and_maybe_validate(
         historical_cache=args.historical_cache,
         candidate_enabled=library_path is not None,
         expected_census=DEVELOPMENT_CENSUS if rehearsal is None else rehearsal.census,
+        bounded=bounded,
     )
     validation["consumption_matched"] = all(
         item["order_preserved"] and item["unsigned_ok"] for item in directions
@@ -676,7 +745,12 @@ def _assemble_and_maybe_validate(
         "resources": resources,
         "gates_marked_complete": False,
         "authorizes_outer_run": False,
-        "status": "complete" if validation["matched"] else "failed",
+        "coverage": BOUNDED_COVERAGE if bounded else FULL_COVERAGE,
+        "status": (
+            "failed"
+            if not validation["matched"]
+            else "bounded_rehearsal_complete" if bounded else "complete"
+        ),
     }
     _write_json(output_dir / "summary.json", summary)
     print(json.dumps(summary, indent=2), flush=True)
@@ -690,6 +764,32 @@ def _require_cache_content(cache_dir: Path, content_fingerprint: str) -> None:
     content = [[key, index["identities"][key]["tensor_sha256"]] for key in index["keys"]]
     if fingerprint(content) != content_fingerprint:
         raise IntegrityError("signed cache differs from the validated preprocessing run")
+
+
+def _development_preflight(folder: Path | None, identities: Mapping[str, object]) -> str | None:
+    """Return the hash of a checked preflight that was measured under the active version."""
+
+    if folder is None:
+        return None
+    path = folder / "preflight.json"
+    preflight = json.loads(path.read_text(encoding="utf-8"))
+    if preflight.get("scope") != "development":
+        raise IdentityError("checked preflight is not a development rehearsal")
+    if preflight.get("specification_fingerprint") != identities["specification_fingerprint"]:
+        raise IdentityError("checked preflight belongs to another specification version")
+    return sha256_file(path)
+
+
+def _first_views(inventory, per_category: int) -> list:
+    """Take the first listed views of each category, in canonical order."""
+
+    taken: dict[str, int] = {}
+    kept = []
+    for view in inventory:
+        taken[view.category] = taken.get(view.category, 0) + 1
+        if taken[view.category] <= per_category:
+            kept.append(view)
+    return kept
 
 
 def _smoke_keys(inventory) -> list[str]:
@@ -724,16 +824,36 @@ def _validate(
     historical_cache: Path | None,
     candidate_enabled: bool,
     expected_census: Mapping[str, int],
+    bounded: bool = False,
 ) -> dict[str, object]:
+    """Compare the run with its census and history. A bounded run uses only its own views."""
+
+    listed = [view.view_key for view in inventory]
+    expected_scenes = None
+    historical_rows = None
+    if historical_cohort is not None:
+        historical_rows = read_csv(historical_cohort / "candidates.csv")
+        if bounded:
+            historical_rows = rows_of_views(historical_rows, listed)
     cohort_dir = output_dir / "cohort"
     manifest = json.loads((cohort_dir / "cohort_manifest.json").read_text(encoding="utf-8"))
     rows = read_csv(cohort_dir / "candidates.csv")
     admitted = int(manifest["n_admitted_views"])
     excluded = int(manifest["n_excluded_views"])
     empty_lists = len(manifest.get("empty_view_keys") or [])
-    source_entries = 0
-    for view in inventory:
-        source_entries += _prediction_count(root, view)
+    entries = {view.view_key: _prediction_count(root, view) for view in inventory}
+    source_entries = sum(entries.values())
+    if bounded:
+        historical_manifest = json.loads(
+            (historical_cohort / "cohort_manifest.json").read_text(encoding="utf-8")
+        )
+        expected_census = recorded_census(
+            historical_manifest,
+            historical_rows,
+            inventory,
+            excluded_entries=sum(entries[key] for key in manifest["excluded_view_keys"]),
+        )
+        expected_scenes = {(view.category, view.scene) for view in inventory}
     admitted_entries = len(rows)
     invalid = sum(1 for row in rows if row.get("valid_transform") != "True")
     valid = sum(1 for row in rows if row.get("valid_transform") == "True")
@@ -747,6 +867,7 @@ def _validate(
         invalid_admitted=invalid,
         valid_keys=valid,
         expected=expected_census,
+        expected_scenes=expected_scenes,
     )
     payload: dict[str, object] = {
         "census": census,
@@ -766,11 +887,12 @@ def _validate(
         and payload["label_keys"]["exact"]
     )
     if historical_cohort is not None:
-        historical_rows = read_csv(historical_cohort / "candidates.csv")
         ledger = compare_feature_ledger(rows, historical_rows)
         payload["historical_ledger"] = ledger
         matched = matched and ledger["exact"]
         historical_labels = read_csv(historical_cohort / "references.csv")
+        if bounded:
+            historical_labels = rows_of_views(historical_labels, listed)
         label_cmp = compare_label_rows(labels, historical_labels)
         payload["historical_labels"] = {
             key: value for key, value in label_cmp.items() if key != "mismatches"
@@ -779,11 +901,17 @@ def _validate(
         matched = matched and label_cmp["exact"]
         sources = json.loads((cohort_dir / "view_sources.json").read_text(encoding="utf-8"))
         hist_sources = json.loads((historical_cohort / "view_sources.json").read_text(encoding="utf-8"))
+        if bounded:
+            hist_sources = {key: hist_sources[key] for key in listed if key in hist_sources}
         native = compare_native_maps(fresh_sources=sources, historical_sources=hist_sources)
         payload["historical_native"] = native
         matched = matched and bool(native["exact"])
     if historical_cache is not None:
-        cache_cmp = compare_signed_caches(output_dir / "signed_cache", historical_cache)
+        cache_cmp = compare_signed_caches(
+            output_dir / "signed_cache",
+            historical_cache,
+            view_keys=listed if bounded else None,
+        )
         payload["historical_cache"] = cache_cmp
         matched = matched and bool(cache_cmp["exact"])
     payload["matched"] = matched

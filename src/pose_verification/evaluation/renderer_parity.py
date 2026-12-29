@@ -13,7 +13,7 @@ import numpy as np
 from pose_verification.evaluation.evidence_cache import encode_candidate_map
 from pose_verification.evaluation.support import evidence_maps
 from pose_verification.geometry.camera import DepthMap
-from pose_verification.protocol.specification import fingerprint
+from pose_verification.preprocessing.storage import fingerprint
 from pose_verification.rendering.compare import compare_downstream, compare_renders, equivalent
 from pose_verification.rendering.depth import RenderResult
 
@@ -73,6 +73,27 @@ PARITY_RULE = {
     ],
     "interpretation": "a passing sample does not prove equivalence for every reserved proposal",
 }
+# Code that decides a comparison. A stored result is valid only while all of it is unchanged.
+COMPARISON_CODE = (
+    "datasets/inference_view.py",
+    "datasets/robi_inventory.py",
+    "datasets/robi_scene.py",
+    "evaluation/alignment.py",
+    "evaluation/evidence_cache.py",
+    "evaluation/renderer_dispatch.py",
+    "evaluation/renderer_parity.py",
+    "evaluation/renderer_rehearsal.py",
+    "evaluation/support.py",
+    "geometry/camera.py",
+    "geometry/mesh.py",
+    "geometry/transforms.py",
+    "models/spatial_maps.py",
+    "preprocessing/storage.py",
+    "rendering/compare.py",
+    "rendering/compiled.py",
+    "rendering/depth.py",
+    "rendering/triangle_depth.cpp",
+)
 REQUIRED_CHECKS = {*PARITY_RULE["exact"], "shared comparison rule"}
 
 

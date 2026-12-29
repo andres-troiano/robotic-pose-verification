@@ -17,7 +17,8 @@ from pose_verification.datasets.archives import sha256_file
 from pose_verification.geometry.camera import CameraIntrinsics
 from pose_verification.geometry.mesh import TriangleMesh
 from pose_verification.geometry.transforms import object_to_camera
-from pose_verification.evaluation import run_guard
+from pose_verification.evaluation import renderer_dispatch
+from pose_verification.protocol.specification import fingerprint, packaged_specification
 from pose_verification.rendering import qualification
 from pose_verification.rendering.depth import render_depth
 
@@ -62,10 +63,12 @@ def locked_identity_record(**_paths) -> dict[str, object]:
     """Stand in for the check of unpublished design and lock files, which a clean clone lacks."""
 
     return {
-        "design_sha256": run_guard.DESIGN_SHA256,
-        "specification_fingerprint": run_guard.SPEC_FINGERPRINT,
-        "lock_sha256": run_guard.LOCK_SHA256,
-        "depth_sha256": run_guard.DEPTH_SHA256,
+        "design_sha256": "d" * 64,
+        "specification_fingerprint": fingerprint(packaged_specification()),
+        "lock_sha256": "e" * 64,
+        "depth_sha256": qualification.DEPTH_SHA256,
+        "locked_sources_match": True,
+        "unlisted_sources": [],
     }
 
 
@@ -302,7 +305,9 @@ STAND_IN_HOST = {
 }
 
 
-def install_stand_in_build(folder: Path, monkeypatch) -> dict[str, Path]:
+def install_stand_in_build(
+    folder: Path, monkeypatch, *, attested_by: str | None = None
+) -> dict[str, Path]:
     """Qualify an unloadable file on a pretended host, for checks that need no real binary."""
 
     library = folder / "library.bin"
@@ -327,8 +332,27 @@ def install_stand_in_build(folder: Path, monkeypatch) -> dict[str, Path]:
     monkeypatch.setattr(qualification, "QUALIFICATION", qualified)
     monkeypatch.setattr(qualification, "observe_host", lambda: dict(STAND_IN_HOST))
     local = folder / "local.json"
+    attestation = (
+        None
+        if attested_by is None
+        else {"statement": qualification.ATTESTATION, "by": attested_by}
+    )
     local.write_text(
-        json.dumps({**qualification.expected_record(STAND_IN_HOST), "operator_attestation": None}),
+        json.dumps(
+            {**qualification.expected_record(STAND_IN_HOST), "operator_attestation": attestation}
+        ),
         encoding="utf-8",
     )
     return {"library": library, "build_record": build, "local_record": local}
+
+
+def install_stand_in_renderer(monkeypatch, render=render_depth) -> None:
+    """Replace the native call in this process. It proves orchestration, not native execution."""
+
+    monkeypatch.setattr(renderer_dispatch, "CompiledDepthLibrary", lambda path: path)
+    monkeypatch.setattr(renderer_dispatch, "_image_path", lambda library: library)
+    monkeypatch.setattr(
+        renderer_dispatch,
+        "render_depth_compiled",
+        lambda mesh, pose, intrinsics, _library: render(mesh, pose, intrinsics),
+    )

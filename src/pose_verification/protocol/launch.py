@@ -1,0 +1,154 @@
+"""Decide whether transfer may start. A frozen specification alone never allows it.
+
+The decision takes records supplied by the caller and opens no data. There is no outer
+runner yet; one must call ``require_transfer_launch`` before it reads a reserved input.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+
+from pose_verification.evaluation.renderer_parity import (
+    COMPARISON_CODE,
+    planned_target_scenes,
+    summarize_parity,
+)
+from pose_verification.protocol.specification import (
+    ALL_CATEGORIES,
+    fingerprint,
+    lookup,
+    require_frozen,
+)
+from pose_verification.protocol.structural_evidence import COMPATIBILITY_SCHEMA, UNVERIFIED
+from pose_verification.rendering.qualification import packaged_hashes
+
+OUTSTANDING_GATES = ("isolated_reconstruction", "bounded_memory_cache")
+
+
+class LaunchBlocked(ValueError):
+    """Raised while any mandatory evidence, gate or check is missing."""
+
+
+def require_transfer_launch(**evidence) -> None:
+    """Stop unless ``transfer_launch_problems`` finds nothing."""
+
+    problems = transfer_launch_problems(**evidence)
+    if problems:
+        raise LaunchBlocked("; ".join(problems))
+
+
+def transfer_launch_problems(
+    *,
+    specification: Mapping[str, object],
+    lock_sha256: str,
+    compatibility: Mapping[str, object] | None,
+    expected_compatibility: Mapping[str, object] | None,
+    input_check: Mapping[str, object] | None = None,
+    additional_scenes: Sequence[str] | None = None,
+    gates: Mapping[str, Mapping[str, object]] | None = None,
+    parity: Mapping[str, object] | None = None,
+    unlisted_sources: Sequence[str] = (),
+) -> list[str]:
+    """List everything that still blocks transfer.
+
+    ``expected_compatibility`` must be derived again from the original evidence, so a
+    stored record is accepted only if it is still what that evidence supports.
+    ``additional_scenes`` is ``None`` until the folder check has run.
+    """
+
+    require_frozen(specification)
+    active = {"specification_fingerprint": fingerprint(specification), "lock_sha256": lock_sha256}
+    problems = [
+        *_compatibility_problems(compatibility, expected_compatibility, active),
+        *_input_problems(input_check, compatibility, specification, active),
+    ]
+    if additional_scenes is None:
+        problems.append("additional scene folders have not been checked")
+    elif additional_scenes:
+        problems.append(f"unplanned scene folder: {additional_scenes[0]}")
+    for name in OUTSTANDING_GATES:
+        gate = (gates or {}).get(name)
+        if gate is None or gate.get("status") != "passed":
+            problems.append(f"outstanding gate: {name}")
+        elif not _bound(gate, active):
+            problems.append(f"gate belongs to another version: {name}")
+    problems += _parity_problems(parity, specification)
+    problems += [f"package file was added after the lock: {name}" for name in unlisted_sources]
+    return problems
+
+
+def _bound(record: Mapping[str, object], active: Mapping[str, str]) -> bool:
+    return all(record.get(name) == value for name, value in active.items())
+
+
+def _compatibility_problems(
+    record: Mapping[str, object] | None,
+    expected: Mapping[str, object] | None,
+    active: Mapping[str, str],
+) -> list[str]:
+    if record is None:
+        return ["structural evidence has no compatibility record for this version"]
+    if record.get("schema") != COMPATIBILITY_SCHEMA or not _bound(record, active):
+        return ["structural evidence belongs to another version or is not a compatibility record"]
+    if expected is None or record != expected:
+        return ["compatibility record is not supported by the original evidence"]
+    return [
+        f"structural check is unverified: {item['condition']}: {item['problems'][0]}"
+        for item in record["checks"]
+        if item["status"] == UNVERIFIED
+    ]
+
+
+def _input_problems(
+    check: Mapping[str, object] | None,
+    compatibility: Mapping[str, object] | None,
+    specification: Mapping[str, object],
+    active: Mapping[str, str],
+) -> list[str]:
+    if check is None:
+        return ["current inputs have not been compared with the original identities"]
+    if not _bound(check, active):
+        return ["input check belongs to another version"]
+    problems = [f"input check: {problem}" for problem in check["problems"]]
+    if set(check["categories"]) != set(ALL_CATEGORIES):
+        problems.append("input check does not cover every category")
+    origin = (compatibility or {}).get("origin") or {}
+    original = origin.get("input_archives") or {}
+    if not original or any(check["archives"].get(name) != value for name, value in original.items()):
+        problems.append("input check used other archive identities")
+    planned = lookup(specification, "data.categories")
+    # CAD and two files per scene, then depth, metadata and proposals per view, and calibration.
+    expected = 1 + sum(
+        1 + 2 * item["inventory"]["scenes"] + 3 * item["inventory"]["views"]
+        for item in planned.values()
+    )
+    if check["n_files"] != expected:
+        problems.append("input check does not cover every planned file")
+    started, latest = origin.get("run_manifest_modified_ns"), check["latest_modified_ns"]
+    if started is None or latest is None or latest >= started:
+        problems.append("an input was modified after the original measurement began")
+    return problems
+
+
+def _parity_problems(
+    evidence: Mapping[str, object] | None, specification: Mapping[str, object]
+) -> list[str]:
+    if evidence is None:
+        return ["reserved renderer parity is missing"]
+    if evidence.get("scope") != "transfer":
+        return [f"{evidence.get('scope')} parity cannot stand in for reserved parity"]
+    if evidence.get("specification_fingerprint") != fingerprint(specification):
+        return ["reserved renderer parity belongs to another version"]
+    if evidence.get("comparison_code") != packaged_hashes(COMPARISON_CODE):
+        return ["comparison code changed since the reserved parity check"]
+    selection = evidence["selection"]
+    scenes = [(item["category"], item["scene"]) for item in selection["scenes"]]
+    if scenes != planned_target_scenes(specification):
+        return ["reserved renderer parity does not cover the planned scenes"]
+    limit = specification["execution"]["integrity_checks"]["exception"]["max_checks"]
+    if len(selection["candidate_keys"]) > limit:
+        return ["reserved renderer parity exceeds the predeclared sample"]
+    result = summarize_parity(selection, evidence["comparisons"])
+    if result != evidence.get("result") or result["passed"] is not True:
+        return ["reserved renderer parity did not pass"]
+    return []

@@ -20,6 +20,7 @@ from pose_verification.evaluation.evidence_cache import CACHE_SCHEMA as EVIDENCE
 from pose_verification.evaluation.evidence_cache import CODE_CONVENTION
 from pose_verification.evaluation.labels import TOLERANCES
 from pose_verification.evaluation.probabilities import PROBABILITY_BIN_EDGES
+from pose_verification.evaluation.renderer_parity import MAX_CHECKS_PER_SCENE, PARITY_RULE
 from pose_verification.evaluation.support import AGREEMENT_BAND_MM
 from pose_verification.geometry.conventions import (
     AXIAL_DISPLACEMENT_BOUND_MM as LOCKED_AXIAL_BOUND_MM,
@@ -66,16 +67,20 @@ from pose_verification.models.spatial_cnn import (
 )
 from pose_verification.models.spatial_maps import PREPROCESSING_CONTRACT, preprocessing_fingerprint
 from pose_verification.rendering.depth import NEAR_Z_MM
+from pose_verification.rendering.qualification import DEPTH_SHA256, QUALIFICATION
 
 SCHEMA = "transfer_comparison"
-VERSION = 3
+VERSION = 4
 SPECIFICATION_FILE = "transfer_specification.json"
 DRAFT_SPECIFICATION_FILE = "draft_specification.json"
 PREVIOUS_SPECIFICATION_FILE = "previous_specification.json"
+REFERENCE_RENDERER_SPECIFICATION_FILE = "reference_renderer_specification.json"
 DRAFT_FINGERPRINT = "a8559f7ed3eb59534e77ba990bda4de2d6bbd13e530817adf9e64c9be56e0ac6"
 PREVIOUS_FINGERPRINT = "dc864452783b778b4dff5fcc5fe993c1f71860a8896d2214ec92b77cd04fcd94"
+REFERENCE_RENDERER_FINGERPRINT = "a7aaf4a915e387eb991a511348c1dd95e76d2777370d4aa138d1bb3d92727ad5"
 DRAFT_VERSION = 1
 PREVIOUS_VERSION = 2
+REFERENCE_RENDERER_VERSION = 3
 
 DEVELOPMENT_CATEGORIES = ("tube_fitting", "zigzag")
 TRANSFER_TARGETS = ("chrome_screw", "din_connector", "d_sub_connector", "eye_bolt", "gear")
@@ -106,6 +111,39 @@ DIAGNOSTIC_BINS = {
     "nearer_fraction": [0.0, 0.044, 0.138, 0.289, 1.0],
     "farther_fraction": [0.0, 0.080, 0.206, 0.343, 1.0],
 }
+
+REFERENCE_RENDERER = "pose_verification.rendering.depth.render_depth"
+COMPILED_RENDERER = "pose_verification.rendering.compiled.render_depth_compiled"
+RENDERER_EXECUTION_GUARD = {
+    "check": (
+        "scope, source, binding, library, build record, reference, host and the local "
+        "qualification record are verified before the library is loaded or output is written; "
+        "a missing or different value stops the run"
+    ),
+    "library_load": "each process loads exactly the bytes it hashed",
+    "operator_attestation": (
+        "required before activation, because the original records do not identify the machine"
+    ),
+    "compilation": "never implicit",
+    "fallback": "none; no renderer is substituted for a run, category, view or proposal",
+    "resume": "only with the same specification fingerprint and renderer qualification",
+    "reference_runs": "the Python renderer runs under its own specification and run identity",
+    "development_features": (
+        "fresh outputs of the configured renderer for both development categories; features "
+        "produced under an earlier specification are read-only comparison references, with no "
+        "relabeling, reuse bridge or mixing"
+    ),
+    "comparison_records": "never enter features, labels, fitting, predictions or decisions",
+}
+REUSABLE_STRUCTURAL_CHECKS = (
+    "source_identity",
+    "inventory_reconciliation",
+    "axis_measurement",
+    "screw_sampling",
+    "frame_alignment",
+    "shared_arrangements",
+    "visibility_encoding",
+)
 
 _CATEGORY_TABLE = {
     "tube_fitting": ("Tube fitting", 24.5, 18938, 0, "sixfold_local_y"),
@@ -201,7 +239,15 @@ def _geometry() -> dict[str, object]:
         },
         "mesh": "binary STL; vertices merged after rounding to 6 decimals, keeping the first occurrence",
         "renderer": {
-            "implementation": "pose_verification.rendering.depth.render_depth",
+            "implementation": COMPILED_RENDERER,
+            "scope": (
+                "valid proposals of isolated reconstruction in development and reserved "
+                "categories; the joint alignment check stays on the reference"
+            ),
+            "reference": {"implementation": REFERENCE_RENDERER, "sha256": DEPTH_SHA256},
+            "qualification": QUALIFICATION,
+            "execution_guard": RENDERER_EXECUTION_GUARD,
+            "reserved_parity": PARITY_RULE,
             "isolation": "each candidate is rendered alone",
             "near_z_mm": NEAR_Z_MM,
         },
@@ -679,13 +725,78 @@ def _uncertainty() -> dict[str, object]:
     }
 
 
+def _parity_exception() -> dict[str, object]:
+    """Word the single exception to the reserved integrity rule."""
+
+    n_scenes = len(TRANSFER_TARGETS) * len(PILOT_SCENES)
+    return {
+        "applies_to": "geometry.renderer.reserved_parity only; the rule holds everywhere else",
+        "allows": "exact comparison of the two renderers on the predeclared sample",
+        "planned_scenes": n_scenes,
+        "max_checks_per_scene": MAX_CHECKS_PER_SCENE,
+        "max_checks": n_scenes * MAX_CHECKS_PER_SCENE,
+        "renderer_choice": (
+            "fixed from synthetic and development evidence before any reserved check"
+        ),
+        "authorization": "a separately authorized run under this version once it is frozen",
+        "decided_by": ["equality", "coverage"],
+        "excludes": [
+            "labels",
+            "timing",
+            "tuning",
+            "alternative selection",
+            "performance summaries",
+        ],
+        "failure": "stops before publishing features or fitting; no change of renderer",
+        "later_changes": (
+            "explicit review and disclosure under execution.post_freeze_corrections"
+        ),
+    }
+
+
+def _structural_evidence() -> dict[str, object]:
+    """State when structural checks measured under the preceding version may be reused."""
+
+    return {
+        "source": {
+            "version": REFERENCE_RENDERER_VERSION,
+            "specification_fingerprint": REFERENCE_RENDERER_FINGERPRINT,
+        },
+        "reusable_conditions": list(REUSABLE_STRUCTURAL_CHECKS),
+        "requires": (
+            "a separate compatibility record for this version that verifies the content and "
+            "coverage of the original evidence and shows, per condition, that its code, settings "
+            "and criteria are unchanged"
+        ),
+        "original_identity": (
+            "original evidence is never edited or renamed and keeps the specification, lock, run "
+            "and geometry record it was measured under"
+        ),
+        "before_use": (
+            "the current inputs are compared with the original archive, CAD and calibration "
+            "identities, including every extracted file"
+        ),
+        "separate_requirement": "additional scene folders are checked apart from the inventory",
+        "never_inherited": [
+            "isolated_reconstruction",
+            "bounded_memory_cache",
+            "geometry.renderer.reserved_parity",
+        ],
+        "unverified": "blocks transfer; an earlier pass flag is not evidence for this version",
+    }
+
+
 def _execution() -> dict[str, object]:
     return {
         "stages": ["preflight", "reconstruction", "fitting_and_scoring", "sealing", "evaluation"],
         "training_labels": "only the six training categories of the fold",
         "target_label_isolation": "target labels are unavailable to preprocessing, fitting, prediction and decisions",
         "sealing": "all five folds seal predictions, winners and executable decisions before any outcome is computed",
-        "integrity_checks": "keys, shapes, finiteness, ranges and hashes only",
+        "integrity_checks": {
+            "rule": "keys, shapes, finiteness, ranges and hashes only",
+            "exception": _parity_exception(),
+        },
+        "structural_evidence": _structural_evidence(),
         "restart": "reuse a completed fold or seed only when specification, input and output fingerprints match",
         "mismatch": "fail without overwriting",
         "incomplete_output": "discard and recompute the incomplete unit",
@@ -821,30 +932,44 @@ def packaged_specification() -> dict[str, object]:
     return validate_specification(json.loads(text))
 
 
-def packaged_draft_specification() -> dict[str, object]:
-    text = resources.files("pose_verification.protocol").joinpath(DRAFT_SPECIFICATION_FILE).read_text(
-        encoding="utf-8"
-    )
+def _historical_specification(file: str, version: int, expected: str, label: str) -> dict[str, object]:
+    text = resources.files("pose_verification.protocol").joinpath(file).read_text(encoding="utf-8")
     payload = json.loads(text)
-    if fingerprint(payload) != DRAFT_FINGERPRINT:
-        raise ValueError("historical draft specification fingerprint mismatch")
-    if payload.get("schema") != SCHEMA or payload.get("version") != DRAFT_VERSION:
-        raise ValueError("historical draft specification identity mismatch")
-    return copy.deepcopy(payload)
+    if fingerprint(payload) != expected:
+        raise ValueError(f"historical {label} specification fingerprint mismatch")
+    if payload.get("schema") != SCHEMA or payload.get("version") != version:
+        raise ValueError(f"historical {label} specification identity mismatch")
+    return payload
+
+
+def packaged_draft_specification() -> dict[str, object]:
+    return _historical_specification(
+        DRAFT_SPECIFICATION_FILE, DRAFT_VERSION, DRAFT_FINGERPRINT, "draft"
+    )
 
 
 def packaged_previous_specification() -> dict[str, object]:
-    text = resources.files("pose_verification.protocol").joinpath(PREVIOUS_SPECIFICATION_FILE).read_text(
-        encoding="utf-8"
+    return _historical_frozen(
+        PREVIOUS_SPECIFICATION_FILE, PREVIOUS_VERSION, PREVIOUS_FINGERPRINT, "previous"
     )
-    payload = json.loads(text)
-    if fingerprint(payload) != PREVIOUS_FINGERPRINT:
-        raise ValueError("historical previous specification fingerprint mismatch")
-    if payload.get("schema") != SCHEMA or payload.get("version") != PREVIOUS_VERSION:
-        raise ValueError("historical previous specification identity mismatch")
+
+
+def packaged_reference_renderer_specification() -> dict[str, object]:
+    """Return the frozen version whose isolated renderer is the Python reference."""
+
+    return _historical_frozen(
+        REFERENCE_RENDERER_SPECIFICATION_FILE,
+        REFERENCE_RENDERER_VERSION,
+        REFERENCE_RENDERER_FINGERPRINT,
+        "reference renderer",
+    )
+
+
+def _historical_frozen(file: str, version: int, expected: str, label: str) -> dict[str, object]:
+    payload = _historical_specification(file, version, expected, label)
     if payload.get("status") != "frozen" or payload.get("unresolved_choices"):
-        raise ValueError("historical previous specification is not frozen")
-    return copy.deepcopy(payload)
+        raise ValueError(f"historical {label} specification is not frozen")
+    return payload
 
 
 def lookup(specification: Mapping[str, object], dotted: str) -> object:
@@ -877,11 +1002,18 @@ def require_frozen(specification: Mapping[str, object]) -> None:
             raise ValueError("historical draft specification fingerprint mismatch")
         names = ", ".join(item["choice"] for item in draft["unresolved_choices"])
         raise ValueError(f"transfer specification is a draft with unresolved choices: {names}")
-    if isinstance(specification, Mapping) and specification.get("version") == PREVIOUS_VERSION:
-        previous = packaged_previous_specification()
-        if fingerprint(specification) != fingerprint(previous):
-            raise ValueError("historical previous specification fingerprint mismatch")
-        raise ValueError("historical previous specification is not the active frozen procedure")
+    for version, load, label in (
+        (PREVIOUS_VERSION, packaged_previous_specification, "previous"),
+        (
+            REFERENCE_RENDERER_VERSION,
+            packaged_reference_renderer_specification,
+            "reference renderer",
+        ),
+    ):
+        if isinstance(specification, Mapping) and specification.get("version") == version:
+            if fingerprint(specification) != fingerprint(load()):
+                raise ValueError(f"historical {label} specification fingerprint mismatch")
+            raise ValueError(f"historical {label} specification is not the active frozen procedure")
     validated = validate_specification(specification)
     if validated["status"] != "frozen" or validated["unresolved_choices"]:
         names = ", ".join(item["choice"] for item in validated["unresolved_choices"])

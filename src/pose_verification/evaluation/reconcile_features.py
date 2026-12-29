@@ -170,13 +170,57 @@ def compare_feature_ledger(
     }
 
 
-def compare_signed_caches(fresh_dir: Path, historical_dir: Path) -> dict[str, object]:
+def rows_of_views(
+    rows: Sequence[Mapping[str, str]], view_keys: Collection[str]
+) -> list[Mapping[str, str]]:
+    """Keep the proposal rows of the named views, in their stored order."""
+
+    wanted = set(view_keys)
+    return [row for row in rows if row["candidate_key"].rsplit("|", 1)[0] in wanted]
+
+
+def recorded_census(
+    manifest: Mapping[str, object],
+    rows: Sequence[Mapping[str, str]],
+    inventory: Sequence[ViewSpec],
+    *,
+    excluded_entries: int,
+) -> dict[str, int]:
+    """Count a few views in a stored full cohort. Excluded views have no stored rows."""
+
+    listed = {view.view_key for view in inventory}
+    admitted = listed & set(manifest["admitted_view_keys"])
+    kept = rows_of_views(rows, listed)
+    valid = sum(row["valid_transform"] == "True" for row in kept)
+    with_rows = {row["candidate_key"].rsplit("|", 1)[0] for row in kept}
+    return {
+        "scenes": len({(view.category, view.scene) for view in inventory}),
+        "listed_views": len(listed),
+        "admitted_views": len(admitted),
+        "excluded_views": len(listed & set(manifest["excluded_view_keys"])),
+        "empty_lists": len(admitted - with_rows),
+        "source_entries": len(kept) + excluded_entries,
+        "admitted_entries": len(kept),
+        "invalid_admitted": len(kept) - valid,
+        "valid_keys": valid,
+    }
+
+
+def compare_signed_caches(
+    fresh_dir: Path, historical_dir: Path, *, view_keys: Collection[str] | None = None
+) -> dict[str, object]:
+    """Compare tensors byte for byte, optionally for the named views of a larger cache."""
+
     fresh_paths = cache_paths(fresh_dir)
     hist_paths = cache_paths(historical_dir)
     fresh_index = json.loads(fresh_paths["index"].read_text(encoding="utf-8"))
     hist_index = json.loads(hist_paths["index"].read_text(encoding="utf-8"))
     fresh_keys = list(fresh_index["keys"])
-    hist_keys = list(hist_index["keys"])
+    hist_order = list(hist_index["keys"])
+    wanted = None if view_keys is None else set(view_keys)
+    hist_keys = [
+        key for key in hist_order if wanted is None or key.rsplit("|", 1)[0] in wanted
+    ]
     keys = key_coverage(fresh_keys, hist_keys)
     mismatches = []
     max_abs = 0.0
@@ -184,7 +228,7 @@ def compare_signed_caches(fresh_dir: Path, historical_dir: Path) -> dict[str, ob
         raise ValueError("signed cache schema mismatch")
     fresh_tensors = np.load(fresh_paths["tensors"], mmap_mode="r")
     hist_tensors = np.load(hist_paths["tensors"], mmap_mode="r")
-    hist_pos = {key: i for i, key in enumerate(hist_keys)}
+    hist_pos = {key: i for i, key in enumerate(hist_order)}
     fresh_pos = {key: i for i, key in enumerate(fresh_keys)}
     for key in hist_keys:
         if key not in fresh_pos:

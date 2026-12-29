@@ -15,7 +15,8 @@ from feature_fixtures import write_development_fixture
 
 
 SPEC = "src/pose_verification/protocol/transfer_specification.json"
-LOCK = "artifacts/models/transfer_protocol_v3/lock_manifest.json"
+LOCK = "artifacts/models/transfer_protocol_v4/lock_manifest.json"
+ISSUED = "src/pose_verification/protocol/issued_lock.json"
 DESIGN = "internal/project_design.md"
 
 pytestmark = pytest.mark.usefixtures("stand_in_identities")
@@ -70,8 +71,8 @@ def test_cli_rejects_transfer_scope_before_scene_access(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(
-    not (Path(LOCK).is_file() and Path(DESIGN).is_file()),
-    reason="the frozen design and lock files are not published",
+    not all(Path(name).is_file() for name in (LOCK, DESIGN, ISSUED)),
+    reason="the version is not issued, or its unpublished design and lock are absent",
 )
 def test_locked_identities_match_when_available() -> None:
     record = verify_locked_identities(

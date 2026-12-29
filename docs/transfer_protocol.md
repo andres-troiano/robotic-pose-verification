@@ -6,7 +6,7 @@ The transfer comparison evaluates a fixed set of pose verifiers on held-out ROBI
 
 `src/pose_verification/protocol/transfer_specification.json` records the scientific choices: categories, folds, geometry and label contracts, ledger rules, weighting, models, evaluation and uncertainty. Local paths and run metadata are kept outside it. `pose_verification.protocol.specification.validate_specification` checks the file against the installed implementation, and `bind_settings` rejects any override that contradicts it.
 
-The current specification is version 3. The historical draft remains available as `src/pose_verification/protocol/draft_specification.json` and still fails `require_frozen`. The previous frozen specification remains available as `src/pose_verification/protocol/previous_specification.json` and is not the active procedure. Version 2 froze the four previously unresolved symmetry procedures:
+The current specification is version 4. The historical draft remains available as `src/pose_verification/protocol/draft_specification.json` and still fails `require_frozen`. The previous frozen specification remains available as `src/pose_verification/protocol/previous_specification.json` and is not the active procedure. Version 3 remains available as `src/pose_verification/protocol/reference_renderer_specification.json`; it uses the Python renderer for every feature and is no longer active. Version 2 froze the four previously unresolved symmetry procedures:
 
 - discrete axis offsets for Eye bolt, and for each candidate Gear direction, are estimated from CAD section extrema without snapping small offsets to the origin;
 - the Chrome screw shaft is the longest stable cylindrical interval of interior Z sections;
@@ -15,7 +15,22 @@ The current specification is version 3. The historical draft remains available a
 
 Version 3 keeps the version 2 axis estimator and adds one guarded Chrome screw certification rule: a full-profile shaft that fails only the terminal-margin check may be certified when a distinct larger head occupies the opposite end and an interior corroborating fit reproduces the same axis and grids. The interior fit does not replace the full-profile axis.
 
-A frozen procedure is not a certified geometry instance. `require_frozen` accepts the version 3 specification. Outer execution also requires a matching CAD geometry record bound to archive and member hashes, units, measurement parameters, axis transforms, grid sizes and the specification fingerprint. Synthetic geometry may exercise the evaluator and cannot authorize a run. The nine original preflight conditions remain in force.
+Version 4 changes how isolated proposals are rendered and nothing else in the scientific comparison:
+
+- isolated features come from one qualified build of the compiled renderer, on the machine where it was compared with the Python reference over all development proposals;
+- joint alignment, parity checks and reference comparisons stay on the Python renderer;
+- one bounded comparison of both renderers on reserved proposals is allowed, as described below;
+- structural checks measured under version 3 can be reused when their dependencies are verified.
+
+`pose_verification.protocol.renderer_amendment.require_amendment_scope` derives the difference from version 3 and refuses any other change.
+
+### Issued lock
+
+`pose_verification.cli.freeze_protocol` stages a lock, a geometry record rebound to the new version and a structural evidence record in a new directory. Its `issue` command derives all three again and then writes `src/pose_verification/protocol/issued_lock.json` once. That file holds the hash of the lock, so it is the one package file the lock cannot list. A version without it is only staged and cannot process development data. The lock, the design and the measured records are not published.
+
+Issuing a version does not qualify a machine and does not permit a run. The compiled renderer also needs a local qualification record with an operator attestation, and transfer has the separate requirements listed under "Launch requirements".
+
+A frozen procedure is not a certified geometry instance. `require_frozen` accepts the version 4 specification only. Outer execution also requires a matching CAD geometry record bound to archive and member hashes, units, measurement parameters, axis transforms, grid sizes and the specification fingerprint. Synthetic geometry may exercise the evaluator and cannot authorize a run. The nine original preflight conditions remain in force.
 
 The scientific comparison still uses deterministic single-thread CPU float32. Attempts to override the locked device fail.
 
@@ -37,6 +52,8 @@ Each fold holds out one of Chrome screw, DIN connector, D-Sub connector, Eye bol
 `pose_verification.protocol.folds.training_set` requests labels only for a fold's training categories. `pose_verification.models.fold_fitting` applies the existing baseline and spatial model code to those inputs. `pose_verification.protocol.sealing` stores label-free predictions, winners and decisions and verifies completion markers on restart.
 
 `pose_verification.evaluation.transfer.evaluate_sealed_transfer` loads target labels only after all five folds are sealed under the same specification fingerprint. The primary metric is the weighted candidate Brier score of geometric support minus the signed spatial verifier, averaged equally over the five targets. The operational comparison is selective risk at 80% weighted view coverage. Uncertainty uses a paired scene bootstrap with fixed predictions.
+
+Reserved integrity checks cover keys, shapes, finiteness, ranges and hashes. The only addition is an exact comparison of the two renderers on the first, lower-middle and last valid proposal of each planned scene, in inventory order. Agreement on this sample does not certify every reserved proposal.
 
 ## Structural preflight
 
@@ -77,4 +94,26 @@ Scene archives use `DIN_connector` and `DSub_connector`. The official Ensenso PP
 
 Synthetic fixtures may exercise the transfer command with `--evidence synthetic`. Development or synthetic evidence cannot be claimed as a real transfer check.
 
-No outer run has been performed. Version 3 does not implement the M3 runner, reserved-category reconstruction or transfer labels.
+## Reuse of structural evidence
+
+The seven structural checks measured under version 3 are not repeated only because the version changed. `pose_verification.protocol.structural_evidence` decides each one separately from the stored records, without opening a scene or rendering. It compares the code, settings and acceptance condition of the check, recomputes the original gate from its evidence and requires full scene coverage. The original records are never edited. The result is a separate record bound to version 4.
+
+| Check | After verification |
+|---|---|
+| Axis measurement, screw sampling | Reusable |
+| Source identity, inventory, frame alignment, shared arrangements, visibility | Reusable after the current files are compared with the original archives |
+
+The original run hashed its archives, not each extracted file. `pose_verification.datasets.extracted_inputs` therefore compares every file with its archive member before use, and the launch check requires that none was modified after the original run manifest was written. A failed or unknown dependency leaves that check unverified. Digests of the original records were computed after the measurement and are labelled that way.
+
+## Launch requirements
+
+`pose_verification.protocol.launch.require_transfer_launch` stops unless all of these are present and bound to the issued version:
+
+- a structural evidence record that the original evidence still supports; an unchanged version 3 pass flag is refused;
+- the comparison of current inputs with the original archives;
+- a separate check for scene folders outside the nine planned scenes;
+- passed `isolated_reconstruction` and `bounded_memory_cache` gates;
+- the exact renderer comparison on the reserved sample, with the current comparison code;
+- no package file added after the lock.
+
+`pose_verification.cli.check_transfer_launch` prints what is missing. No outer run has been performed. Version 4 does not include an outer runner, reserved-category reconstruction or transfer labels, and that code needs its own review and lock.
