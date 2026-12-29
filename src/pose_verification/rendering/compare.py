@@ -98,14 +98,30 @@ def compare_renders(reference: RenderResult, candidate: RenderResult) -> RenderC
     )
 
 
+def neighbour_support_scores(
+    measured: DepthMap,
+    rendered: RenderResult,
+) -> dict[str, object]:
+    return {
+        str(band): score_rendered_support(measured, rendered, band_mm=band)
+        for band in AGREEMENT_NEIGHBOURS_MM
+    }
+
+
 def compare_downstream(
     measured: DepthMap,
     reference: RenderResult,
     candidate: RenderResult,
+    *,
+    reference_support=None,
+    reference_maps: dict[str, np.ndarray] | None = None,
+    reference_neighbour_support: dict[str, object] | None = None,
 ) -> dict[str, object]:
-    reference_support = score_rendered_support(measured, reference)
+    if reference_support is None:
+        reference_support = score_rendered_support(measured, reference)
     candidate_support = score_rendered_support(measured, candidate)
-    reference_maps = evidence_maps(measured, reference)
+    if reference_maps is None:
+        reference_maps = evidence_maps(measured, reference)
     candidate_maps = evidence_maps(measured, candidate)
     class_mismatch = {
         name: int(np.count_nonzero(reference_maps[name] != candidate_maps[name]))
@@ -128,9 +144,14 @@ def compare_downstream(
         fractions_equal = reference_fractions == candidate_fractions
     neighbour_equal = {}
     for band in AGREEMENT_NEIGHBOURS_MM:
-        neighbour_equal[str(band)] = (
-            score_rendered_support(measured, reference, band_mm=band)
-            == score_rendered_support(measured, candidate, band_mm=band)
+        key = str(band)
+        left = (
+            reference_neighbour_support[key]
+            if reference_neighbour_support is not None
+            else score_rendered_support(measured, reference, band_mm=band)
+        )
+        neighbour_equal[key] = left == score_rendered_support(
+            measured, candidate, band_mm=band
         )
     return {
         "support_equal": reference_support == candidate_support,
