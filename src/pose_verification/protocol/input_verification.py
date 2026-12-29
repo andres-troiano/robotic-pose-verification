@@ -108,6 +108,13 @@ def active_version(
     }
 
 
+def issued_version() -> dict[str, object]:
+    """Name the lock in force. Files of a transfer run must all belong to it."""
+
+    issued = packaged_issuance()
+    return {name: issued[name] for name in ("specification_fingerprint", "lock_sha256")}
+
+
 def geometry_problems(
     specification: Mapping[str, object],
     compatibility: Mapping[str, object] | None,
@@ -400,8 +407,7 @@ class VerifiedInputs:
             for record in (self.receipt.payload, preparation)
         ]
         if scope == TRANSFER:
-            issued = packaged_issuance()
-            versions.append({name: issued[name] for name in versions[0]})
+            versions.append(issued_version())
         if any(version != versions[0] for version in versions):
             raise IntegrityError("verified inputs do not belong to the issued lock")
         if renderer_identity is not None and preparation.get("renderer_identity") != dict(

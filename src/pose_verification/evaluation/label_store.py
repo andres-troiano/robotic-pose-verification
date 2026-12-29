@@ -213,12 +213,14 @@ def write_label_store(
     geometry: Mapping[str, object] | None = None,
     specification: Mapping[str, object] | None = None,
     inputs: VerifiedInputs | None = None,
+    provenance: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """Label the admitted views and publish one partition per category.
 
     A plan with reserved categories derives every symmetry from its geometry record and
     uses only the meshes of its own tree. That is an authorized generated tree or, in
     transfer scope, the files of ``inputs``, whose bytes are compared with the receipt.
+    ``provenance`` is stored in every partition, so each can be checked without the others.
     """
 
     for view in inventory:
@@ -267,7 +269,9 @@ def write_label_store(
             )
         )
     categories = list(dict.fromkeys(view.category for view in inventory))
-    return write_label_partitions(output_dir, rows, categories=categories, plan=plan)
+    return write_label_partitions(
+        output_dir, rows, categories=categories, plan=plan, provenance=provenance
+    )
 
 
 def _require_verified_labels_input(inputs: VerifiedInputs, root: Path, paths: ViewPaths) -> None:
@@ -284,6 +288,7 @@ def write_label_partitions(
     *,
     categories: Sequence[str],
     plan: CategoryPlan = DEVELOPMENT_PLAN,
+    provenance: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """Publish keyed label rows as one folder per category."""
 
@@ -315,6 +320,7 @@ def write_label_partitions(
                     for name in (OPERATIONAL_FILE, DIAGNOSTIC_FILE)
                 },
                 "tolerances": [tolerance.name for tolerance in TOLERANCES],
+                **({} if provenance is None else {"provenance": dict(provenance)}),
             }
             (folder / INDEX_FILE).write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
         staging.rename(store_dir)
@@ -370,6 +376,27 @@ def load_fitting_labels(
     if missing:
         raise IntegrityError(f"{len(missing)} fitting labels are missing, first {missing[0]}")
     return {key: labels[key] for key in keys}
+
+
+def require_label_partition(
+    store_dir: Path,
+    category: str,
+    *,
+    keys: Sequence[str],
+    provenance: Mapping[str, object],
+    plan: CategoryPlan,
+) -> str:
+    """Check that one partition holds exactly ``keys`` and came from this evidence.
+
+    Only the index of that category is opened. Its hash is returned to identify it.
+    """
+
+    index = _partition_index(store_dir, plan.require_category(category), plan)
+    if index.get("provenance") != dict(provenance):
+        raise IntegrityError(f"labels of {category} were made from other evidence")
+    if index["keys"] != list(keys):
+        raise IntegrityError(f"labels of {category} cover other proposals")
+    return sha256_file(Path(store_dir) / category / INDEX_FILE)
 
 
 def read_label_rows(

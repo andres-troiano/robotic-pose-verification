@@ -2,8 +2,8 @@ import pytest
 
 from pose_verification.evaluation import transfer
 from pose_verification.evaluation.bootstrap import paired_scene_bootstrap
-from pose_verification.protocol.folds import Candidate, Cohort, View, folds_from_specification, split_fold
-from pose_verification.protocol.sealing import build_fold_predictions, open_run, seal_fold
+from pose_verification.protocol.folds import Candidate, Cohort, View, folds_from_specification
+from pose_verification.protocol.sealing import build_fold_predictions, seal_run
 from pose_verification.protocol.specification import packaged_specification
 
 
@@ -74,10 +74,8 @@ def test_boundary_ties_are_included_proportionally(synthetic) -> None:
 def test_sealed_transfer_aggregates_five_targets(tmp_path, synthetic, monkeypatch) -> None:
     spec = packaged_specification()
     cohort = synthetic.cohort()
-    manifest = open_run(tmp_path, spec, input_fingerprint="inputs")
-    for fold in folds_from_specification(spec):
-        _t, target = split_fold(cohort, fold)
-        seal_fold(tmp_path, manifest, build_fold_predictions(spec, fold, target, *synthetic.scores(target)))
+    synthetic.sealed_run(tmp_path, spec, cohort)
+    seal_run(tmp_path, spec)
     monkeypatch.setattr(
         transfer, "paired_scene_bootstrap",
         lambda samples, **kw: paired_scene_bootstrap(samples, **{**kw, "replicates": 20}),

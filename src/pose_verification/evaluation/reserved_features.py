@@ -102,7 +102,7 @@ def prepare_reserved_features(
     if not plan.reserved:
         raise ScopeError(f"{scope} scope has no reserved categories")
     root, output_dir, workspace = Path(root), Path(output_dir), Path(workspace)
-    record, development = _accept_evidence(
+    record, development = accept_prepared_evidence(
         plan, root, development_dir, specification, identities, selection, evidence
     )
     receipt: InputReceipt = evidence.inputs
@@ -191,7 +191,7 @@ def write_reserved_labels(
     if (scope == TRANSFER) == (generated_geometry is not None):
         raise ScopeError("only generated parts take a separate geometry record")
     features_dir = Path(features_dir)
-    record, development = _accept_evidence(
+    record, development = accept_prepared_evidence(
         plan, Path(root), development_dir, specification, identities, selection, evidence
     )
     preparation = {**record, "development": development}
@@ -226,7 +226,23 @@ def write_reserved_labels(
             scope=scope,
             renderer_identity=selection.identity,
         ),
+        provenance=label_provenance(preparation, str(summary["cohort_fingerprint"])),
     )
+
+
+def label_provenance(
+    preparation: Mapping[str, object], cohort_fingerprint: str
+) -> dict[str, object]:
+    """Name the evidence that a label partition depends on."""
+
+    return {
+        **{
+            name: preparation[name]
+            for name in ("specification_fingerprint", "lock_sha256", "geometry_record_sha256")
+        },
+        "preparation_sha256": fingerprint(preparation),
+        "reserved_cohort_fingerprint": cohort_fingerprint,
+    }
 
 
 def specification_counts(specification: Mapping[str, object]) -> dict[str, dict[str, int]]:
@@ -239,7 +255,7 @@ def specification_counts(specification: Mapping[str, object]) -> dict[str, dict[
     }
 
 
-def _accept_evidence(
+def accept_prepared_evidence(
     plan: CategoryPlan,
     root: Path,
     development_dir: Path,
@@ -248,7 +264,10 @@ def _accept_evidence(
     selection: RendererSelection,
     evidence: PreparationEvidence,
 ) -> tuple[dict[str, object], dict[str, object]]:
-    """Check evidence first, then file metadata, then the development run."""
+    """Check evidence first, then file metadata, then the development run.
+
+    Every step that uses prepared outputs starts here, so stale evidence stops all of them.
+    """
 
     record = require_feature_preparation(
         scope=plan.scope,

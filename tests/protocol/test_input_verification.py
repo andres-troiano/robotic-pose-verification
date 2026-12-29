@@ -35,6 +35,7 @@ from verified_input_fixtures import (
 from seven_category_fixtures import identities
 
 from pose_verification.datasets.archives import sha256_file
+from pose_verification.datasets.extracted_inputs import archive_files, required_files
 from pose_verification.datasets.category_plan import SYNTHETIC_TRANSFER, TRANSFER, category_plan
 from pose_verification.datasets.fixture_root import FIXTURE_RECORD, SyntheticInputError
 from pose_verification.datasets.input_receipt import InputReceipt, load_input_receipt
@@ -54,6 +55,26 @@ from pose_verification.protocol.launch import transfer_launch_problems
 
 DEPTH = "Gear/Scene_2/Ensenso/Depth/DEPTH_view_10.png"
 PROPOSALS = "baseline/Ensenso/DIN_connector/PPF/Scene3/view_10.json"
+
+
+def test_recorded_archives_and_connector_members_keep_their_names() -> None:
+    """These hashes were recorded at acquisition. No archive is opened here."""
+
+    files = archive_files(TRANSFER_PLAN.categories)
+    recorded = input_verification.DEVELOPMENT_ARCHIVES
+    assert {files[name]: value for name, value in recorded.items()} == {
+        "Tube_fitting.zip": "59e2a9943d803f3d41d818c7f9dbd7a0d45946a4dd409a5d28d4d0d8f2b35a1d",
+        "Zigzag.zip": "30908abc5815743a93496d3dae4ba1e9bdc820d62dfed9eaf29405280a214507",
+    }
+    connectors = {
+        item.category: (item.source, item.member, item.path)
+        for item in required_files(("din_connector", "d_sub_connector"), {})
+        if item.source == "cad"
+    }
+    assert connectors == {
+        "din_connector": ("cad", "_CAD_models/DIN_connector.stl", "cad/DIN_connector.stl"),
+        "d_sub_connector": ("cad", "_CAD_models/DSub_connector.stl", "cad/DSub_connector.stl"),
+    }
 
 
 @pytest.fixture(scope="module")

@@ -51,6 +51,21 @@ Each fold holds out one of Chrome screw, DIN connector, D-Sub connector, Eye bol
 
 `pose_verification.protocol.folds.training_set` requests labels only for a fold's training categories. `pose_verification.models.fold_fitting` applies the existing baseline and spatial model code to those inputs. `pose_verification.protocol.sealing` stores label-free predictions, winners and decisions and verifies completion markers on restart.
 
+`pose_verification.evaluation.transfer_run` runs the five folds in plan order, one paired fit at a time, and stops at sealed predictions. It computes no outcome.
+
+| Unit | Content |
+|---|---|
+| `inputs/<target>` | Keys, order, weights and label file hashes used by the fold |
+| `baselines/<target>` | Predictions of the constant, support and agreement comparators |
+| `seed/<target>/<seed>` | Signed and unsigned checkpoints and predictions for one of the seeds 17, 29 and 43 |
+| `fold/<target>` | Mean probabilities, ranking scores and decisions |
+
+Each unit has its own folder and a completion marker, written last. The complete plan has 30 units with 15 paired fits, that is 30 networks. A fold can open the labels of its six training categories only. Its target labels are refused before any path is built. Support ranks proposals by its raw value, and its isotonic probability is used only for the probability threshold.
+
+`SEALED.json` is written after every unit of all five folds has been checked again and the decisions derived again from the stored predictions. Evaluation refuses a run without it, a run with four folds and a run that changed after sealing.
+
+A resumed run derives the gates again, checks every finished unit and continues at the first missing one. An unfinished folder is moved to `incomplete/` and only that unit is computed again. A damaged or foreign unit, changed labels or another code, environment or evidence identity stops the run, and nothing is overwritten. `run_status.json` separates `running`, `partial`, `interrupted`, `failed` and `complete`. A process that was killed outright leaves `running`.
+
 `pose_verification.evaluation.transfer.evaluate_sealed_transfer` loads target labels only after all five folds are sealed under the same specification fingerprint. The primary metric is the weighted candidate Brier score of geometric support minus the signed spatial verifier, averaged equally over the five targets. The operational comparison is selective risk at 80% weighted view coverage. Uncertainty uses a paired scene bootstrap with fixed predictions.
 
 Reserved integrity checks cover keys, shapes, finiteness, ranges and hashes. The only addition is an exact comparison of the two renderers on the first, lower-middle and last valid proposal of each planned scene, in inventory order. Agreement on this sample does not certify every reserved proposal.
@@ -131,11 +146,22 @@ Later commands do not hash the archives again. They compare file metadata and sc
 - a structural evidence record that the original evidence still supports; an unchanged version 3 pass flag is refused;
 - the comparison of current inputs with the original archives;
 - a separate check for scene folders outside the nine planned scenes;
-- passed `isolated_reconstruction` and `bounded_memory_cache` gates;
+- passed `isolated_reconstruction` and `bounded_memory_cache` gates that equal the ones derived again from the prepared outputs;
 - the exact renderer comparison on the reserved sample, with the current comparison code;
 - no package file added after the lock.
 
-`pose_verification.cli.check_transfer_launch` prints what is missing. No outer run has been performed.
+`pose_verification.cli.check_transfer_launch` prints what is missing. It does not read prepared outputs, so it always lists the two gates as outstanding. No outer run has been performed on real data.
+
+### Gate records
+
+`pose_verification.evaluation.preparation_gates` derives both gates from finished outputs. It accepts no success flag, opens no label and needs no trained model.
+
+- `isolated_reconstruction` requires complete development and reserved ledgers, counts equal to the specification, and a passed renderer comparison whose sample comes from the reserved ledger.
+- `bounded_memory_cache` requires the two signed stores to form one read-only cache in plan order. It reads that cache for all five folds in batches of the training size and derives unsigned maps on demand.
+
+Any problem raises an error, so a failed gate is never written. The records bind the specification, lock, inputs, geometry, preparation, parity and both feature stores. The cache gate shows that reads are bounded. It is not a measurement of peak memory at full scale.
+
+`pose_verification.cli.run_transfer` has two commands. `gates` writes the records for review, and `run` derives them again and requires the stored ones to be equal.
 
 ### Permission to prepare features
 
@@ -146,4 +172,10 @@ Preparing features is a narrower permission than launching a fold. The two gates
 - a structural evidence record that the original evidence supports, and the certified geometry record bound to it;
 - an input receipt that covers every planned file and has no extra scene folder.
 
-A plain flag is not accepted as evidence. The current source tree differs from the issued lock, so the verification and preparation commands refuse to run until a reviewed lock covers it. They have run only on generated fixtures, and the outer runner does not exist yet.
+A plain flag is not accepted as evidence. The current source tree differs from the issued lock, so the verification, preparation and run commands refuse to start until a reviewed lock covers it. They have run only on generated fixtures:
+
+```bash
+uv run pytest tests/evaluation/test_preparation_gates.py tests/evaluation/test_transfer_run.py tests/cli/test_run_transfer.py
+```
+
+One of these tests completes all 30 network fits with the frozen settings on small generated inputs. Most orchestration tests use an untrained stand-in for the network pair and say so.

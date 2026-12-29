@@ -16,18 +16,15 @@ from pathlib import Path  # noqa: E402
 import sys  # noqa: E402
 
 from pose_verification.cli.issued_evidence import (  # noqa: E402
-    add_issued_arguments,
+    add_prepared_arguments,
+    prepared_options,
     read_issued_evidence,
 )
-from pose_verification.datasets.category_plan import TRANSFER  # noqa: E402
-from pose_verification.datasets.input_receipt import load_input_receipt  # noqa: E402
-from pose_verification.evaluation.renderer_dispatch import activate_transfer_renderer  # noqa: E402
 from pose_verification.evaluation.reserved_features import (  # noqa: E402
     prepare_reserved_features,
     specification_counts,
     write_reserved_labels,
 )
-from pose_verification.protocol.preparation import PreparationEvidence  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -47,14 +44,7 @@ def _parser() -> argparse.ArgumentParser:
     features = commands.add_parser("features", help="compare renderers, then build one signed cache")
     labels = commands.add_parser("labels", help="label a finished feature run in a new store")
     for command in (features, labels):
-        add_issued_arguments(command)
-        command.add_argument("--root", type=Path, required=True, help="extracted dataset")
-        command.add_argument("--input-receipt", type=Path, required=True)
-        command.add_argument("--development-dir", type=Path, required=True)
-        command.add_argument("--library", type=Path, required=True)
-        command.add_argument("--build-record", type=Path, required=True)
-        command.add_argument("--local-record", type=Path, required=True)
-        command.add_argument("--output-dir", type=Path, required=True)
+        add_prepared_arguments(command)
     features.add_argument("--workers", type=int, choices=range(1, 5), default=1)
     features.add_argument("--resume", action="store_true")
     features.add_argument("--max-new-views", type=int, default=None)
@@ -65,26 +55,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def _run(args: argparse.Namespace) -> dict[str, object]:
     issued = read_issued_evidence(args)
-    common = {
-        "scope": TRANSFER,
-        "root": args.root,
-        "development_dir": args.development_dir,
-        "output_dir": args.output_dir,
-        "specification": issued.specification,
-        "identities": issued.identities,
-        "selection": activate_transfer_renderer(
-            identities=issued.identities,
-            library=args.library,
-            build_record=args.build_record,
-            local_record=args.local_record,
-        ),
-        "evidence": PreparationEvidence(
-            compatibility=issued.compatibility,
-            expected_compatibility=issued.expected_compatibility,
-            inputs=load_input_receipt(args.input_receipt),
-            geometry=issued.geometry,
-        ),
-    }
+    common = {**prepared_options(args, issued), "output_dir": args.output_dir}
     if args.command == "labels":
         return write_reserved_labels(**common, features_dir=args.features_dir)
     return prepare_reserved_features(

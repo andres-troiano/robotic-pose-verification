@@ -1,13 +1,14 @@
 """Decide whether transfer may start. A frozen specification alone never allows it.
 
-The decision takes records supplied by the caller and opens no data. There is no outer
-runner yet; one must call ``require_transfer_launch`` before it reads a reserved input.
+The decision takes records supplied by the caller and opens no data. The outer driver
+calls ``require_transfer_launch`` before it opens a label, fits a model or reuses a fit.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+from pose_verification.datasets.category_plan import TRANSFER
 from pose_verification.evaluation.renderer_parity import (
     COMPARISON_CODE,
     planned_target_scenes,
@@ -46,13 +47,15 @@ def transfer_launch_problems(
     input_check: Mapping[str, object] | None = None,
     additional_scenes: Sequence[str] | None = None,
     gates: Mapping[str, Mapping[str, object]] | None = None,
+    expected_gates: Mapping[str, Mapping[str, object]] | None = None,
     parity: Mapping[str, object] | None = None,
     unlisted_sources: Sequence[str] = (),
 ) -> list[str]:
     """List everything that still blocks transfer.
 
-    ``expected_compatibility`` must be derived again from the original evidence, so a
-    stored record is accepted only if it is still what that evidence supports.
+    ``expected_compatibility`` must be derived again from the original evidence, and
+    ``expected_gates`` from the prepared outputs, so a stored record is accepted only if
+    it is still what that evidence supports. A status alone never passes a gate.
     ``additional_scenes`` is ``None`` until the folder check has run.
     """
 
@@ -72,7 +75,11 @@ def transfer_launch_problems(
             problems.append(f"outstanding gate: {name}")
         elif not _bound(gate, active):
             problems.append(f"gate belongs to another version: {name}")
-    problems += _parity_problems(parity, specification)
+        elif gate.get("scope") != TRANSFER:
+            problems.append(f"{gate.get('scope')} gate cannot stand in for transfer: {name}")
+        elif gate != (expected_gates or {}).get(name):
+            problems.append(f"gate is not supported by the prepared outputs: {name}")
+    problems += parity_problems(parity, specification)
     problems += [f"package file was added after the lock: {name}" for name in unlisted_sources]
     return problems
 
@@ -151,12 +158,17 @@ def input_problems(
     return problems
 
 
-def _parity_problems(
-    evidence: Mapping[str, object] | None, specification: Mapping[str, object]
+def parity_problems(
+    evidence: Mapping[str, object] | None,
+    specification: Mapping[str, object],
+    *,
+    scope: str = TRANSFER,
 ) -> list[str]:
+    """Check stored parity evidence. Launching always uses the default scope."""
+
     if evidence is None:
         return ["reserved renderer parity is missing"]
-    if evidence.get("scope") != "transfer":
+    if evidence.get("scope") != scope:
         return [f"{evidence.get('scope')} parity cannot stand in for reserved parity"]
     if evidence.get("specification_fingerprint") != fingerprint(specification):
         return ["reserved renderer parity belongs to another version"]

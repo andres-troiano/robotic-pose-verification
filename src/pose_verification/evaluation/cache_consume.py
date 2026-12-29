@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,6 +14,7 @@ from pose_verification.datasets.inference_view import DEVELOPMENT_CATEGORIES, re
 from pose_verification.evaluation.feature_store import require_full_cohort
 from pose_verification.evaluation.label_store import load_fitting_labels
 from pose_verification.models.signed_reader import (
+    SignedTensorMapping,
     VerifiedSignedCache,
     attach_signed_cache,
     join_signed_caches,
@@ -28,6 +29,39 @@ class CacheSource:
 
     cache_dir: Path
     cohort_dir: Path
+
+
+@dataclass(frozen=True)
+class JoinedCache:
+    """One read-only cache in plan order over the memory maps of its parts."""
+
+    parts: tuple[VerifiedSignedCache, ...]
+    tensors: SignedTensorMapping
+    category_of: Mapping[str, str]
+
+
+def open_joined_cache(
+    *,
+    reserved: CacheSource,
+    development: CacheSource | None,
+    plan: CategoryPlan,
+    camera_policy: str,
+) -> JoinedCache:
+    """Verify and join the signed stores of one plan. No label or outcome is involved.
+
+    With ``development``, ``reserved`` holds the reserved categories only and the
+    development keys come from that separate run. Nothing is copied.
+    """
+
+    parts = [_attached(reserved, plan, camera_policy)]
+    if development is not None:
+        parts.insert(0, _attached(development, DEVELOPMENT_PLAN, camera_policy))
+        for part, names in zip(parts, (DEVELOPMENT_CATEGORIES, plan.reserved), strict=True):
+            if list(dict.fromkeys(key.split("|", 1)[0] for key in part.keys)) != list(names):
+                raise ScopeError(f"a joined cache must hold exactly {', '.join(names)} in order")
+    tensors = join_signed_caches(parts)
+    category_of = {key: plan.require_category(key.split("|", 1)[0]) for key in tensors}
+    return JoinedCache(tuple(parts), tensors, category_of)
 
 
 def consume_development_cache(
@@ -62,7 +96,7 @@ def consume_development_cache(
     held_out_keys = [key for key in keys if key.startswith(held_out_category + "|")]
     requested = list(subset_keys) if subset_keys is not None else fitting_keys[: min(8, len(fitting_keys))]
     subset = attached.subset(requested)
-    unsigned_ok = all([_unsigned_is_derived(subset[key]) for key in subset])
+    unsigned_ok = all([unsigned_is_derived(subset[key]) for key in subset])
     labels = load_fitting_labels(
         label_store,
         allowed_categories=(fitting_category,),
@@ -107,15 +141,14 @@ def consume_fold_cache(
         raise ScopeError(f"a fold must omit one reserved category, not {omitted_category}")
     if batch_keys < 1:
         raise ValueError("batch_keys must be positive")
-    parts = [_attached(CacheSource(cache_dir, cohort_dir), plan, camera_policy)]
-    if development is not None:
-        parts.insert(0, _attached(development, DEVELOPMENT_PLAN, camera_policy))
-        for part, names in zip(parts, (DEVELOPMENT_CATEGORIES, plan.reserved), strict=True):
-            if list(dict.fromkeys(key.split("|", 1)[0] for key in part.keys)) != list(names):
-                raise ScopeError(f"a joined cache must hold exactly {', '.join(names)} in order")
-    attached = join_signed_caches(parts)
+    joined = open_joined_cache(
+        reserved=CacheSource(cache_dir, cohort_dir),
+        development=development,
+        plan=plan,
+        camera_policy=camera_policy,
+    )
+    attached, category_of = joined.tensors, joined.category_of
     fitting = tuple(name for name in plan.categories if name != omitted_category)
-    category_of = {key: plan.require_category(key.split("|", 1)[0]) for key in attached}
     keys = [key for key in attached if category_of[key] != omitted_category]
     missing = [name for name in fitting if name not in set(category_of.values())]
     if missing:
@@ -124,7 +157,7 @@ def consume_fold_cache(
     unsigned_ok = True
     for start in range(0, len(keys), batch_keys):
         batch = attached.subset(keys[start : start + batch_keys])
-        unsigned_ok = all([_unsigned_is_derived(batch[key]) for key in batch]) and unsigned_ok
+        unsigned_ok = all([unsigned_is_derived(batch[key]) for key in batch]) and unsigned_ok
     return {
         "omitted_category": omitted_category,
         "fitting_categories": list(fitting),
@@ -132,7 +165,7 @@ def consume_fold_cache(
         "n_omitted_keys": len(category_of) - len(keys),
         "label_keys_match": list(labels) == keys,
         "unsigned_ok": unsigned_ok,
-        "tensors_sha256": [part.receipt["tensors_sha256"] for part in parts],
+        "tensors_sha256": [part.receipt["tensors_sha256"] for part in joined.parts],
     }
 
 
@@ -148,7 +181,7 @@ def _attached(source: CacheSource, plan: CategoryPlan, camera_policy: str) -> Ve
     return attached
 
 
-def _unsigned_is_derived(signed: np.ndarray) -> bool:
+def unsigned_is_derived(signed: np.ndarray) -> bool:
     """Check that U keeps agreement and missing and gives both signs their mean."""
 
     unsigned = unsigned_from_signed(signed)

@@ -1,4 +1,4 @@
-"""Read the issued version and its stored evidence. No dataset path is involved."""
+"""Read the issued version and the stored evidence that the transfer commands share."""
 
 from __future__ import annotations
 
@@ -15,8 +15,12 @@ from pose_verification.cli.freeze_protocol import (
     add_evidence_arguments,
     original_evidence,
 )
+from pose_verification.datasets.category_plan import TRANSFER
+from pose_verification.datasets.input_receipt import load_input_receipt
+from pose_verification.evaluation.renderer_dispatch import activate_transfer_renderer
 from pose_verification.evaluation.run_guard import verify_locked_identities
 from pose_verification.protocol.freeze import PACKAGE
+from pose_verification.protocol.preparation import PreparationEvidence
 from pose_verification.protocol.specification import SPECIFICATION_FILE, load_specification
 from pose_verification.protocol.structural_evidence import (
     StoredRecord,
@@ -42,7 +46,7 @@ def add_issued_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def read_issued_evidence(args: argparse.Namespace) -> IssuedEvidence:
-    """Verify the lock first, then derive the compatibility record again."""
+    """Verify the lock first, then derive the compatibility record again. No dataset is read."""
 
     specification_path = args.workspace / PACKAGE / "protocol" / SPECIFICATION_FILE
     lock_path = args.protocol_dir / LOCK_FILE
@@ -71,3 +75,40 @@ def read_issued_evidence(args: argparse.Namespace) -> IssuedEvidence:
         expected_compatibility=json.loads(json.dumps(expected)),
         geometry=geometry,
     )
+
+
+def add_prepared_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add what every stage after the input verification needs."""
+
+    add_issued_arguments(parser)
+    parser.add_argument("--root", type=Path, required=True, help="extracted dataset")
+    parser.add_argument("--input-receipt", type=Path, required=True)
+    parser.add_argument("--development-dir", type=Path, required=True)
+    parser.add_argument("--library", type=Path, required=True)
+    parser.add_argument("--build-record", type=Path, required=True)
+    parser.add_argument("--local-record", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+
+
+def prepared_options(args: argparse.Namespace, issued: IssuedEvidence) -> dict[str, object]:
+    """Activate the attested renderer, then load the receipt. Transfer is the only scope."""
+
+    return {
+        "scope": TRANSFER,
+        "root": args.root,
+        "development_dir": args.development_dir,
+        "specification": issued.specification,
+        "identities": issued.identities,
+        "selection": activate_transfer_renderer(
+            identities=issued.identities,
+            library=args.library,
+            build_record=args.build_record,
+            local_record=args.local_record,
+        ),
+        "evidence": PreparationEvidence(
+            compatibility=issued.compatibility,
+            expected_compatibility=issued.expected_compatibility,
+            inputs=load_input_receipt(args.input_receipt),
+            geometry=issued.geometry,
+        ),
+    }

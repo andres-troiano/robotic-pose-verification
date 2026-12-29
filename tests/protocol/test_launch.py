@@ -38,6 +38,9 @@ def complete(monkeypatch) -> dict:
         1 + 2 * item["inventory"]["scenes"] + 3 * item["inventory"]["views"]
         for item in specification["data"]["categories"].values()
     )
+    gates = {
+        name: {"status": "passed", "scope": "transfer", **active} for name in launch.OUTSTANDING_GATES
+    }
     return {
         "specification": specification,
         "lock_sha256": LOCK_SHA256,
@@ -52,7 +55,8 @@ def complete(monkeypatch) -> dict:
             "latest_modified_ns": 10,
         },
         "additional_scenes": [],
-        "gates": {name: {"status": "passed", **active} for name in launch.OUTSTANDING_GATES},
+        "gates": gates,
+        "expected_gates": copy.deepcopy(gates),
         "parity": {
             "scope": "transfer",
             "specification_fingerprint": active["specification_fingerprint"],
@@ -124,6 +128,9 @@ def _edited(complete) -> None:
         (lambda c: c.update(additional_scenes=["Gear/Scene_10"]), "unplanned scene folder"),
         (lambda c: c["gates"].pop("bounded_memory_cache"), "outstanding gate: bounded_memory"),
         (lambda c: c["gates"]["isolated_reconstruction"].update(lock_sha256="0"), "another version"),
+        (lambda c: c["gates"]["bounded_memory_cache"].update(scope="synthetic_transfer"), "stand in"),
+        (lambda c: c["gates"]["bounded_memory_cache"].update(n_keys=1), "not supported by the prepared"),
+        (lambda c: c["expected_gates"].pop("isolated_reconstruction"), "not supported by the prepared"),
         (lambda c: c.update(parity=None), "reserved renderer parity is missing"),
         (lambda c: c["parity"].update(scope="synthetic"), "cannot stand in for reserved"),
         (lambda c: c["parity"].update(comparison_code={}), "comparison code changed"),

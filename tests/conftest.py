@@ -23,12 +23,20 @@ from pose_verification.models.spatial_cache import _array_sha256, _maps_sha256, 
 from pose_verification.models.spatial_maps import pooled_signed_tensor, preprocessing_fingerprint
 
 from pose_verification.models.features import FractionFeatures
-from pose_verification.protocol.folds import Candidate, Cohort, View
+from pose_verification.protocol import sealing
+from pose_verification.protocol.folds import (
+    Candidate,
+    Cohort,
+    View,
+    folds_from_specification,
+    split_fold,
+)
 from pose_verification.protocol.specification import (
     ALL_CATEGORIES,
     GEAR_SENSITIVITY_LABEL,
     PRIMARY_LABEL,
     SENSITIVITY_LABELS,
+    fingerprint,
 )
 
 
@@ -101,6 +109,52 @@ def synthetic_scores(target: Cohort):
     return baselines, seeds
 
 
+
+
+def write_sealed_run(run_dir: Path, specification, cohort: Cohort) -> dict:
+    """Write every unit of a run from arithmetic scores. No model is fitted and no seal is made."""
+
+    launch = {"schema": "transfer_launch", "evidence_kind": "arithmetic stand-in"}
+    manifest = sealing.open_run(run_dir, specification, input_fingerprint=fingerprint(launch))
+    sealing._write_json(run_dir / sealing.LAUNCH_FILE, launch)
+    for fold in folds_from_specification(specification):
+        _training, target = split_fold(cohort, fold)
+        baselines, seeds = synthetic_scores(target)
+        name = fold.target
+        inputs = {
+            "fold": name,
+            "training": list(fold.training),
+            "label_partitions": {category: f"labels of {category}" for category in fold.training},
+        }
+        shared = {"fold": name, "fold_inputs_sha256": fingerprint(inputs)}
+        payloads = {
+            f"inputs/{name}": {"fold_inputs.json": inputs},
+            f"baselines/{name}": {"predictions.json": {**shared, "predictions": baselines}},
+            **{
+                f"seed/{name}/{seed}": {
+                    "signed.pt": "stand-in",
+                    "unsigned.pt": "stand-in",
+                    "predictions.json": {
+                        **shared,
+                        "seed": seed,
+                        "init_sha256": f"initial state {seed}",
+                        "predictions": {method: seeds[method][seed] for method in seeds},
+                    },
+                }
+                for seed in seeds["signed"]
+            },
+        }
+        for unit, folder, _files in sealing.planned_units(run_dir, specification):
+            if unit in payloads:
+                for file, payload in payloads[unit].items():
+                    sealing._write_json(folder / file, payload)
+                sealing.complete_unit(folder, manifest, unit, list(payloads[unit]))
+        sealing.seal_fold(
+            run_dir,
+            manifest,
+            sealing.build_fold_predictions(specification, fold, target, baselines, seeds),
+        )
+    return manifest
 
 
 def _synthetic_maps(kind: str) -> dict[str, np.ndarray]:
@@ -229,5 +283,9 @@ def synthetic_signed_cache_factory():
 @pytest.fixture
 def synthetic():
     return SimpleNamespace(
-        features=features, cohort=synthetic_cohort, labels=synthetic_labels, scores=synthetic_scores
+        features=features,
+        cohort=synthetic_cohort,
+        labels=synthetic_labels,
+        scores=synthetic_scores,
+        sealed_run=write_sealed_run,
     )

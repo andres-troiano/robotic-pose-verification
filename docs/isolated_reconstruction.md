@@ -4,7 +4,7 @@ Isolated reconstruction renders each valid admitted proposal alone and stores fe
 
 The reconstruction command accepts Tube fitting and Zigzag only and rejects transfer scope before scene access. Reserved categories have a separate command, which has run only over generated fixtures; see "Reserved categories". Labels are generated in a separate keyed store. Synthetic fixtures can exercise the path and cannot qualify a real run.
 
-The current transfer gates for isolated reconstruction and bounded-memory cache remain pending until a reserved run and the outer driver exist. This page does not authorize outer execution.
+The transfer gates for isolated reconstruction and bounded-memory cache are derived from finished reserved and development features, as described in [the transfer protocol](transfer_protocol.md). They remain pending because no reserved run exists. This page does not authorize outer execution.
 
 ## Command
 
@@ -99,7 +99,7 @@ Tube fitting and Zigzag are not rendered again. `consume_fold_cache` takes the d
 
 Labels are a second call, `write_reserved_labels`. It checks the same evidence again, requires a finished feature run and writes one partition per category. Transfer labels use only the certified geometry record of that evidence.
 
-`pose_verification.cli.prepare_transfer` exposes both steps as `features` and `labels`. It needs a lock that covers the current code and has not run on real data. Neither step starts a fold, reports an outcome or marks a gate complete.
+`pose_verification.cli.prepare_transfer` exposes both steps as `features` and `labels`. It needs a lock that covers the current code and has not run on real data. Neither step starts a fold, reports an outcome or marks a gate complete. `pose_verification.cli.run_transfer` does the last from the finished outputs.
 
 ```bash
 uv run pytest tests/evaluation/test_reserved_features.py tests/cli/test_transfer_preparation.py
@@ -113,7 +113,7 @@ Labels are written after reconstruction as `labels/<category>/operational.csv`, 
 
 A fitting consumer names its allowed categories and the exact keys it needs. The request is checked before file access, and only the operational files of the needed categories are opened. A missing label is an error. There is no fallback to a shared file.
 
-Seven-category labels are a separate call to `write_label_store`. It derives every symmetry from the plan and the geometry record, including the offset Eye bolt axis and the 410 and 4,100 angle Chrome screw grids. For fixtures, only the record of the generated parts is accepted. `consume_fold_cache` reads one fold in bounded batches: it names the omitted reserved category, never opens that category's labels and derives unsigned maps from the one shared signed cache. It fits no model. The outer driver that would use it does not exist.
+Seven-category labels are a separate call to `write_label_store`. It derives every symmetry from the plan and the geometry record, including the offset Eye bolt axis and the 410 and 4,100 angle Chrome screw grids. For fixtures, only the record of the generated parts is accepted. `consume_fold_cache` reads one fold in bounded batches: it names the omitted reserved category, never opens that category's labels and derives unsigned maps from the one shared signed cache. It fits no model. The outer driver, `pose_verification.evaluation.transfer_run`, uses the same joined cache and gives each fold only the labels of its training categories. Labels made from other evidence are refused.
 
 If a process dies while writing labels, `labels.staging/` stays behind and the next command stops. To recover, confirm that no process is still writing to the run directory, move `labels.staging/` outside it and keep it for inspection, then repeat the command with `--resume`. Labels are generated again from the stored cohort. Do not rename the staging folder to `labels/`, because it may be incomplete.
 
