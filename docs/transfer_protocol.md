@@ -116,4 +116,10 @@ The original run hashed its archives, not each extracted file. `pose_verificatio
 - the exact renderer comparison on the reserved sample, with the current comparison code;
 - no package file added after the lock.
 
-`pose_verification.cli.check_transfer_launch` prints what is missing. No outer run has been performed. Version 4 does not include an outer runner, reserved-category reconstruction or transfer labels, and that code needs its own review and lock.
+`pose_verification.cli.check_transfer_launch` prints what is missing. No outer run has been performed.
+
+### Permission to prepare features
+
+Preparing features is a narrower permission than launching a fold. The two gates and the reserved renderer comparison are products of preparation, so `pose_verification.protocol.preparation` lists them as pending instead of requiring them. It requires code verified against the issued lock with no added file, the configured renderer, a structural evidence record that the original evidence supports, and an input receipt without extra scene folders. A plain flag is not accepted as evidence.
+
+Real preparation is always blocked for now, because no reviewed command compares the inputs with their archives or records the check for extra scene folders. Reserved reconstruction and labels have run only on generated fixtures. That code, those two commands and the outer runner need review and a new lock before use.

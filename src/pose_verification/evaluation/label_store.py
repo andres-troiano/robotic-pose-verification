@@ -1,4 +1,4 @@
-"""Development geometry labels stored apart from feature reconstruction.
+"""Geometry labels stored apart from feature reconstruction.
 
 Each category has its own folder with operational rows for valid proposals and a
 separate file of diagnostic rows for invalid ones. A fitting consumer opens only
@@ -17,20 +17,23 @@ import shutil
 
 import numpy as np
 
-from pose_verification.datasets.inference_view import (
-    DEVELOPMENT_CATEGORIES,
-    ScopeError,
-    require_development_category,
-)
-from pose_verification.datasets.robi_inventory import CATEGORIES, ViewSpec, view_paths
+from pose_verification.datasets.category_plan import DEVELOPMENT_PLAN, CategoryPlan, ScopeError
+from pose_verification.datasets.robi_inventory import ViewSpec
+from pose_verification.datasets.robi_layout import category_layout, layout_view_paths
 from pose_verification.datasets.robi_scene import load_pose_table, pose_names_follow_numeric_order
+from pose_verification.datasets.synthetic_scenes import verify_synthetic_tree
 from pose_verification.evaluation.alignment import VERIFIED_OBJECT_TO_WORLD, as_object_to_world
+from pose_verification.evaluation.axial_labels import AxialLabelResult
+from pose_verification.evaluation.category_symmetry import (
+    AxialGrid,
+    Symmetry,
+    category_symmetries,
+)
 from pose_verification.evaluation.development import write_csv
 from pose_verification.evaluation.displacement import identity_symmetry, match_candidate
 from pose_verification.evaluation.labels import TOLERANCES, label_candidate
 from pose_verification.evaluation.reconcile_features import key_coverage
 from pose_verification.geometry.mesh import TriangleMesh, load_stl_mm
-from pose_verification.geometry.symmetry import sixfold_local_y
 from pose_verification.geometry.transforms import (
     PPF_POLICY_ORIENTED,
     check_ppf_transform,
@@ -67,13 +70,8 @@ LABEL_FIELDS = (
 
 
 def development_symmetries(category: str) -> tuple[np.ndarray, ...]:
-    require_development_category(category)
-    spec = CATEGORIES[category]
-    if spec.symmetry == "sixfold_local_y":
-        return sixfold_local_y()
-    if spec.symmetry == "identity":
-        return identity_symmetry()
-    raise ValueError(f"unsupported development symmetry: {spec.symmetry}")
+    DEVELOPMENT_PLAN.require_category(category)
+    return category_symmetries(DEVELOPMENT_PLAN)[category]
 
 
 def load_strict_annotations(path: Path) -> list[np.ndarray]:
@@ -95,18 +93,45 @@ def label_view(
     scene: int,
     view_key: str,
 ) -> list[dict[str, object]]:
-    require_development_category(category)
-    spec = CATEGORIES[category]
-    symmetries = development_symmetries(category)
+    """Label one development view. Reserved labels come only from ``write_label_store``."""
+
+    return _label_rows(
+        mesh=mesh,
+        predictions=predictions,
+        annotations=annotations,
+        category=category,
+        scene=scene,
+        view_key=view_key,
+        symmetries=development_symmetries(category),
+    )
+
+
+def _label_rows(
+    *,
+    mesh: TriangleMesh,
+    predictions: Sequence,
+    annotations: Sequence[np.ndarray],
+    category: str,
+    scene: int,
+    view_key: str,
+    symmetries: Symmetry,
+) -> list[dict[str, object]]:
+    spec = category_layout(category)
     identity = identity_symmetry()
     rows: list[dict[str, object]] = []
     for prediction in predictions:
         candidate_key = f"{view_key}|{prediction.index0}"
         pose = as_object_to_world(prediction.matrix, VERIFIED_OBJECT_TO_WORLD)
         labels_defined = bool(np.isfinite(pose).all())
+        axial = None
         if labels_defined:
             identity_match = match_candidate(mesh, pose, list(annotations), identity)
-            symmetry_match = match_candidate(mesh, pose, list(annotations), symmetries)
+            if isinstance(symmetries, AxialGrid):
+                symmetry_match, axial = symmetries.match(
+                    mesh, pose, list(annotations), spec.diameter_mm
+                )
+            else:
+                symmetry_match = match_candidate(mesh, pose, list(annotations), symmetries)
             labels = {
                 tolerance.name: label_candidate(
                     symmetry_match.error_mm, spec.diameter_mm, tolerance
@@ -151,9 +176,23 @@ def label_view(
                     f"label_{name}": ("" if symmetry_match is None else labels[name])
                     for name in labels
                 },
+                **(_axial_fields(axial) if isinstance(symmetries, AxialGrid) else {}),
             }
         )
     return rows
+
+
+def _axial_fields(axial: AxialLabelResult | None) -> dict[str, object]:
+    """Record the grid behind an axial label and what stays open for continuous rotation."""
+
+    if axial is None:
+        return {"axial_samples": "", "unresolved_continuous": ""}
+    return {
+        "axial_samples": axial.refined_n or axial.n,
+        "unresolved_continuous": ";".join(
+            item.name for item in axial.thresholds if item.unresolved_continuous
+        ),
+    }
 
 
 def write_label_store(
@@ -163,10 +202,26 @@ def write_label_store(
     admitted_keys: Sequence[str],
     output_dir: Path,
     meshes: Mapping[str, TriangleMesh] | None = None,
+    plan: CategoryPlan = DEVELOPMENT_PLAN,
+    geometry: Mapping[str, object] | None = None,
+    specification: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
+    """Label the admitted views and publish one partition per category.
+
+    A plan with reserved categories derives every symmetry from its geometry record and
+    reads only an authorized generated tree, whose own meshes are the only ones used.
+    """
+
+    for view in inventory:
+        plan.require_category(view.category)
+    symmetries = category_symmetries(plan, geometry=geometry, specification=specification)
     output_dir = Path(output_dir)
     if output_dir.exists():
         raise IntegrityError(f"refusing to overwrite label store {output_dir}")
+    if plan.reserved:
+        if meshes is not None:
+            raise ScopeError("reserved categories take their mesh from the fixture")
+        verify_synthetic_tree(root, plan)
     loaded_meshes = dict(meshes or {})
     annotation_cache: dict[tuple[str, int], list[np.ndarray]] = {}
     rows: list[dict[str, object]] = []
@@ -174,8 +229,7 @@ def write_label_store(
     for view in inventory:
         if view.view_key not in admitted:
             continue
-        require_development_category(view.category)
-        paths = view_paths(root, view)
+        paths = layout_view_paths(root, view)
         mesh = loaded_meshes.get(view.category)
         if mesh is None:
             mesh = load_stl_mm(paths.cad)
@@ -188,17 +242,18 @@ def write_label_store(
             checker=lambda matrix: check_ppf_transform(matrix, PPF_POLICY_ORIENTED),
         )
         rows.extend(
-            label_view(
+            _label_rows(
                 mesh=mesh,
                 predictions=predictions,
                 annotations=annotation_cache[scene_key],
                 category=view.category,
                 scene=view.scene,
                 view_key=view.view_key,
+                symmetries=symmetries[view.category],
             )
         )
     categories = list(dict.fromkeys(view.category for view in inventory))
-    return write_label_partitions(output_dir, rows, categories=categories)
+    return write_label_partitions(output_dir, rows, categories=categories, plan=plan)
 
 
 def write_label_partitions(
@@ -206,6 +261,7 @@ def write_label_partitions(
     rows: Sequence[Mapping[str, object]],
     *,
     categories: Sequence[str],
+    plan: CategoryPlan = DEVELOPMENT_PLAN,
 ) -> dict[str, object]:
     """Publish keyed label rows as one folder per category."""
 
@@ -216,7 +272,7 @@ def write_label_partitions(
             raise IntegrityError(f"refusing to overwrite label store {path}")
     grouped: dict[str, list[Mapping[str, object]]] = {}
     for category in categories:
-        grouped[require_development_category(category)] = []
+        grouped[plan.require_category(category)] = []
     for row in rows:
         if row["category"] not in grouped:
             raise IntegrityError(f"label row outside the requested categories: {row['candidate_key']}")
@@ -229,6 +285,7 @@ def write_label_partitions(
             write_csv(folder / DIAGNOSTIC_FILE, [row for row in members if not _is_operational(row)])
             index = {
                 "schema": LABEL_SCHEMA,
+                **plan.record,
                 "category": category,
                 "keys": keys,
                 "files": {
@@ -261,13 +318,14 @@ def load_fitting_labels(
     allowed_categories: Sequence[str],
     keys: Sequence[str],
     tolerance: str = PRIMARY_TOLERANCE,
+    plan: CategoryPlan = DEVELOPMENT_PLAN,
 ) -> dict[str, bool]:
     """Return labels for exactly ``keys``, opening only allowed category folders.
 
     Requests are checked before any file access. Diagnostic rows are never opened.
     """
 
-    allowed = {require_development_category(category) for category in allowed_categories}
+    allowed = {plan.require_category(category) for category in allowed_categories}
     if tolerance not in {item.name for item in TOLERANCES}:
         raise ValueError(f"unknown label tolerance: {tolerance}")
     keys = list(keys)
@@ -280,7 +338,7 @@ def load_fitting_labels(
 
     labels: dict[str, bool] = {}
     for category in needed:
-        index = _partition_index(store_dir, category)
+        index = _partition_index(store_dir, category, plan)
         for row in _partition_rows(store_dir, category, index, OPERATIONAL_FILE):
             value = row[f"label_{tolerance}"]
             if value not in ("True", "False"):
@@ -292,14 +350,16 @@ def load_fitting_labels(
     return {key: labels[key] for key in keys}
 
 
-def read_label_rows(store_dir: Path) -> list[dict[str, str]]:
+def read_label_rows(
+    store_dir: Path, *, plan: CategoryPlan = DEVELOPMENT_PLAN
+) -> list[dict[str, str]]:
     """Read every partition, including diagnostics, for evaluation-side checks only."""
 
     rows: list[dict[str, str]] = []
-    for category in DEVELOPMENT_CATEGORIES:
+    for category in plan.categories:
         if not (Path(store_dir) / category).is_dir():
             continue
-        index = _partition_index(store_dir, category)
+        index = _partition_index(store_dir, category, plan)
         by_key = {
             row["candidate_key"]: row
             for name in (OPERATIONAL_FILE, DIAGNOSTIC_FILE)
@@ -311,10 +371,11 @@ def read_label_rows(store_dir: Path) -> list[dict[str, str]]:
     return rows
 
 
-def _partition_index(store_dir: Path, category: str) -> dict:
+def _partition_index(store_dir: Path, category: str, plan: CategoryPlan) -> dict:
     index = read_json(Path(store_dir) / category / INDEX_FILE)
     if index.get("schema") != LABEL_SCHEMA or index.get("category") != category:
         raise IntegrityError(f"label partition index does not belong to {category}")
+    plan.require_record(index)
     return index
 
 

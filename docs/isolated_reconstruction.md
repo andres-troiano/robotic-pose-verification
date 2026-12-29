@@ -2,7 +2,7 @@
 
 Isolated reconstruction renders each valid admitted proposal alone and stores feature evidence without labels, placements, visibility or outcome summaries. Under the current specification, development features come from one qualified build of the compiled renderer. `pose_verification.rendering.depth.render_depth` remains the reference: it is the default import, it serves synthetic runs and parity checks, and it renders joint alignment.
 
-Development reconstruction currently accepts Tube fitting and Zigzag only. Transfer scope is rejected before scene access. Labels are generated in a separate keyed store. Synthetic fixtures can exercise the path and cannot qualify a real run.
+Development reconstruction accepts Tube fitting and Zigzag only. Transfer scope is rejected before scene access. The same path can carry all seven categories, but so far only over generated fixtures; see "Seven-category fixtures". Labels are generated in a separate keyed store. Synthetic fixtures can exercise the path and cannot qualify a real run.
 
 The current transfer gates for isolated reconstruction and bounded-memory cache remain pending until a reserved run and the outer driver exist. This page does not authorize outer execution.
 
@@ -62,17 +62,35 @@ uv run python -m pose_verification.cli.rehearse_renderer \
   --lock artifacts/models/transfer_protocol_v4/lock_manifest.json
 ```
 
+The generator leaves `fixture_record.json` in the tree, naming that directory. Synthetic scope reads the record before anything else and refuses a directory without it, a copied tree, or a planned file behind a link. An inventory file or a scope name is not enough. A tree written before this record existed is refused; write a new one. The record prevents mistakes and is not a defence against deliberate forgery.
+
 The command writes the tree if it is absent, then runs reconstruction, pooling, labels, consumption and validation. Like the commands above, it needs the local design and lock files. The public tests run the same path without them.
 
 With `--renderer compiled`, the command also needs `--library`, `--build-record` and `--local-record`. It checks the build and host before loading the library, and each process loads the exact bytes it hashed. An exact comparison with the Python renderer on the first, lower-middle and last valid proposal of each scene must pass before any feature is written. A failed comparison is kept and blocks the run. There is no fallback to Python.
 
 The local record comes from `pose_verification.cli.verify_renderer_build`, which cross-checks existing build evidence and describes the current host. It qualifies one binary on one machine. Development use also needs `--attested-by`, the operator's statement that this is the original machine. That statement is not a measurement. A passing rehearsal does not qualify a real run.
 
+## Seven-category fixtures
+
+`pose_verification.datasets.category_plan` names the categories of each scope in fold order. Code passes a plan explicitly, omitting it means development, and a partial, mixed or reordered plan cannot be built. The `synthetic_transfer` plan covers all seven categories with generated geometry. No plan exists for real reserved data.
+
+This scope has no command line. Tests call the reconstruction command with a rehearsal that holds typed preparation evidence. The generated tree must be inside the temporary directory of the system. Each view loads its own CAD and camera from that tree, and a caller cannot supply a mesh, camera or symmetry. Features need no annotation, label or historical file, and the command stops after the signed cache. Its outputs record their scope and are refused by development readers.
+
+With the compiled renderer, the comparison covers the first, lower-middle and last valid proposal of every planned reserved scene and no development scene. It must be complete and exact before the first feature is written. A resumed run checks the stored comparison and does not render it again.
+
+```bash
+uv run pytest tests/cli/test_seven_category_reconstruction.py
+```
+
+One of these tests uses the qualified native build and is skipped unless `POSE_VERIFICATION_NATIVE_LIBRARY` names it.
+
 ## Labels
 
 Labels are written after reconstruction as `labels/<category>/operational.csv`, `diagnostic.csv` and `index.json`. Operational rows have a valid transform. `diagnostic_label` marks an invalid proposal whose distance is descriptive only; those rows stay in the diagnostic file and are never fitting or scoring labels.
 
-A fitting consumer names its allowed categories and the exact keys it needs. The request is checked before file access, and only the operational files of the needed categories are opened. A missing label is an error. There is no fallback to a shared file. This interface covers the two development categories; its integration with transfer folds remains pending.
+A fitting consumer names its allowed categories and the exact keys it needs. The request is checked before file access, and only the operational files of the needed categories are opened. A missing label is an error. There is no fallback to a shared file.
+
+Seven-category labels are a separate call to `write_label_store`. It derives every symmetry from the plan and the geometry record, including the offset Eye bolt axis and the 410 and 4,100 angle Chrome screw grids. For fixtures, only the record of the generated parts is accepted. `consume_fold_cache` reads one fold in bounded batches: it names the omitted reserved category, never opens that category's labels and derives unsigned maps from the one shared signed cache. It fits no model. The outer driver that would use it does not exist.
 
 If a process dies while writing labels, `labels.staging/` stays behind and the next command stops. To recover, confirm that no process is still writing to the run directory, move `labels.staging/` outside it and keep it for inspection, then repeat the command with `--resume`. Labels are generated again from the stored cohort. Do not rename the staging folder to `labels/`, because it may be incomplete.
 

@@ -21,6 +21,7 @@ TENSOR_SHAPE = (SIGNED_CHANNELS, POOLED_SIZE, POOLED_SIZE)
 TENSOR_BYTES = SIGNED_CHANNELS * POOLED_SIZE * POOLED_SIZE * 4
 
 IMPLEMENTATION_MODULES = (
+    "datasets/category_plan.py",
     "evaluation/evidence_cache.py",
     "evaluation/support.py",
     "models/spatial_cache.py",
@@ -109,6 +110,7 @@ def build_plan(bundle: Mapping, *, strategy: str, n_tasks: int, max_keys_per_tas
         )
     body = {
         "schema": PLAN_SCHEMA,
+        **({"scope": bundle["scope"]} if "scope" in bundle else {}),
         "strategy": strategy,
         "n_tasks": n_tasks,
         "max_keys_per_task": max_keys_per_task,

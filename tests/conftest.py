@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import random
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -28,6 +30,32 @@ from pose_verification.protocol.specification import (
     PRIMARY_LABEL,
     SENSITIVITY_LABELS,
 )
+
+
+def pytest_configure(config) -> None:
+    """Refuse local datasets and stored outputs in this process and in every subprocess.
+
+    Only the issued lock and an explicitly configured native build stay readable.
+    """
+
+    data = [config.rootpath / name for name in ("data", "artifacts")]
+    # Collection inspects the folders beside ``tests``, so these are left out of it too.
+    config.option.ignore = [*(config.option.ignore or []), *(str(path) for path in data)]
+    allowed = [data[1] / "models/transfer_protocol_v4/lock_manifest.json"]
+    library = os.environ.get("POSE_VERIFICATION_NATIVE_LIBRARY")
+    if library:
+        path = config.rootpath / library
+        allowed += [path, path.with_name("compile.json")]
+    guard = str(config.rootpath / "tests" / "access_guard")
+    os.environ.setdefault("POSE_VERIFICATION_FORBIDDEN_ROOTS", os.pathsep.join(map(str, data)))
+    os.environ.setdefault("POSE_VERIFICATION_ALLOWED_FILES", os.pathsep.join(map(str, allowed)))
+    inherited = [item for item in os.environ.get("PYTHONPATH", "").split(os.pathsep) if item]
+    if guard not in inherited:
+        os.environ["PYTHONPATH"] = os.pathsep.join([guard, *inherited])
+    sys.path.insert(0, guard)
+    import sitecustomize
+
+    sitecustomize.install()
 
 
 def features(key: str, view: str, support: float) -> FractionFeatures:

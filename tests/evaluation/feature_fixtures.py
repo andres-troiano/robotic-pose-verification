@@ -14,6 +14,8 @@ import numpy as np
 from PIL import Image
 
 from pose_verification.datasets.archives import sha256_file
+from pose_verification.datasets.category_plan import category_plan
+from pose_verification.datasets.fixture_root import FIXTURE_RECORD, record_fixture_root
 from pose_verification.geometry.camera import CameraIntrinsics
 from pose_verification.geometry.mesh import TriangleMesh
 from pose_verification.geometry.transforms import object_to_camera
@@ -260,6 +262,8 @@ def write_development_fixture(
         json.dumps({"ordered_view_keys": keys}, indent=2) + "\n",
         encoding="utf-8",
     )
+    (root / FIXTURE_RECORD).unlink(missing_ok=True)
+    record_fixture_root(root, category_plan("synthetic"))
     return keys
 
 

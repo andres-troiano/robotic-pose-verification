@@ -75,8 +75,11 @@ PARITY_RULE = {
 }
 # Code that decides a comparison. A stored result is valid only while all of it is unchanged.
 COMPARISON_CODE = (
+    "datasets/category_plan.py",
+    "datasets/fixture_root.py",
     "datasets/inference_view.py",
     "datasets/robi_inventory.py",
+    "datasets/robi_layout.py",
     "datasets/robi_scene.py",
     "evaluation/alignment.py",
     "evaluation/evidence_cache.py",

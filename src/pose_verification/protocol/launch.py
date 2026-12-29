@@ -59,8 +59,8 @@ def transfer_launch_problems(
     require_frozen(specification)
     active = {"specification_fingerprint": fingerprint(specification), "lock_sha256": lock_sha256}
     problems = [
-        *_compatibility_problems(compatibility, expected_compatibility, active),
-        *_input_problems(input_check, compatibility, specification, active),
+        *compatibility_problems(compatibility, expected_compatibility, active),
+        *input_problems(input_check, compatibility, specification, active),
     ]
     if additional_scenes is None:
         problems.append("additional scene folders have not been checked")
@@ -81,7 +81,7 @@ def _bound(record: Mapping[str, object], active: Mapping[str, str]) -> bool:
     return all(record.get(name) == value for name, value in active.items())
 
 
-def _compatibility_problems(
+def compatibility_problems(
     record: Mapping[str, object] | None,
     expected: Mapping[str, object] | None,
     active: Mapping[str, str],
@@ -99,7 +99,7 @@ def _compatibility_problems(
     ]
 
 
-def _input_problems(
+def input_problems(
     check: Mapping[str, object] | None,
     compatibility: Mapping[str, object] | None,
     specification: Mapping[str, object],

@@ -1,7 +1,8 @@
 """Exact renderer comparison that must pass before compiled features exist.
 
-The check samples the synthetic or development views of one run. It is not a runner
-for reserved data, and its evidence names its scope so it cannot stand in for another.
+The check samples the views of one run. In a seven-category run it covers every planned
+reserved scene and no development scene. It is not a runner for reserved data, and its
+evidence names its scope so it cannot stand in for another.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from collections.abc import Mapping, Sequence
 import json
 from pathlib import Path
 
+from pose_verification.datasets.category_plan import ScopeError
 from pose_verification.datasets.inference_view import (
     InferenceView,
     camera_is_admitted,
@@ -43,7 +45,7 @@ def require_parity(
     root: Path,
     inventory: Sequence[ViewSpec],
     meshes: Mapping[str, TriangleMesh],
-    intrinsics: CameraIntrinsics,
+    intrinsics: CameraIntrinsics | None,
     selection: RendererSelection,
     specification_fingerprint: str,
 ) -> dict[str, object]:
@@ -55,15 +57,28 @@ def require_parity(
     if not selection.compiled:
         raise IdentityError("parity compares the compiled renderer with the reference")
     renderer = ActiveRenderer(selection)
-    planned = list(dict.fromkeys((view.category, view.scene) for view in inventory))
-    listed = {view.view_key: view for view in inventory}
+    plan = renderer.plan
+    if plan.reserved and (meshes or intrinsics is not None):
+        raise ScopeError("reserved categories take their mesh and camera from the fixture")
+    # Planned reserved scenes come from the plan, so a scene that was never listed is noticed.
+    planned = plan.reserved_scenes or list(
+        dict.fromkeys((view.category, view.scene) for view in inventory)
+    )
+    checked = {category for category, _scene in planned}
+    listed = {view.view_key: view for view in inventory if view.category in checked}
 
     def load(key: str):
         view = listed[key]
-        paths = inference_paths(root, view)
+        paths = inference_paths(root, view, plan=plan)
+        renderer.authorize_inputs(root, paths)
         renderer.check_inputs(root, paths, feature_input_hashes(paths))
         return load_view_inference(
-            root, view, mesh=meshes[view.category], intrinsics=intrinsics, view_listed=True
+            root,
+            view,
+            mesh=None if plan.reserved else meshes[view.category],
+            intrinsics=intrinsics,
+            view_listed=True,
+            plan=plan,
         )
 
     views, proposals = [], []

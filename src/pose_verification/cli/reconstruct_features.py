@@ -17,16 +17,26 @@ import sys
 import time
 
 from pose_verification.datasets.archives import sha256_file
+from pose_verification.datasets.category_plan import (
+    DEVELOPMENT_PLAN,
+    SYNTHETIC_TRANSFER,
+    CategoryPlan,
+    category_plan,
+)
 from pose_verification.datasets.inference_view import (
     listed_feature_inventory,
     require_development_scope,
 )
 from pose_verification.datasets.robi_inventory import (
     CATEGORIES,
+    PILOT_SCENES,
     development_view_inventory,
     smoke_additional_views,
 )
-from pose_verification.datasets.synthetic_scenes import verify_synthetic_tree
+from pose_verification.datasets.synthetic_scenes import (
+    synthetic_input_receipt,
+    verify_synthetic_tree,
+)
 from pose_verification.evaluation.cache_consume import consume_development_cache
 from pose_verification.evaluation.development import read_csv
 from pose_verification.evaluation.feature_store import (
@@ -93,6 +103,8 @@ from pose_verification.preprocessing.coordinator import execute_plan, process_di
 from pose_verification.preprocessing.plan import build_plan
 from pose_verification.preprocessing.reader import assemble_signed_cache
 from pose_verification.preprocessing.storage import IntegrityError, fingerprint, write_json_once
+from pose_verification.protocol.preparation import require_feature_preparation
+from pose_verification.protocol.specification import packaged_specification
 from pose_verification.rendering.observer import default_renderer_is_python
 
 SMOKE_EDGE_VIEWS = (
@@ -157,18 +169,28 @@ def main(argv: list[str] | None = None, *, rehearsal: Rehearsal | None = None) -
 
     args = _parser().parse_args(argv)
     apply_thread_limits()
+    # Seven categories are reachable only by code that supplies a rehearsal and its evidence.
+    generated = ("synthetic",) if rehearsal is None else ("synthetic", SYNTHETIC_TRANSFER)
     try:
-        require_development_scope(args.scope)
+        if args.scope not in generated:
+            require_development_scope(args.scope)
     except Exception as exc:
         print(str(exc), file=sys.stderr)
         return 1
-    if args.synthetic and args.scope != "synthetic":
+    if args.synthetic and args.scope not in generated:
         print("synthetic outputs cannot qualify a real run", file=sys.stderr)
         return 1
-    if rehearsal is not None and (args.scope != "synthetic" or not args.skip_candidate):
+    if rehearsal is not None and (args.scope not in generated or not args.skip_candidate):
         print("a rehearsal requires synthetic scope without a candidate observer", file=sys.stderr)
         return 1
-    problem = _renderer_request_problem(args) or _bounded_request_problem(args)
+    if rehearsal is not None and rehearsal.selection.scope != args.scope:
+        print("the rehearsal renderer was selected for another scope", file=sys.stderr)
+        return 1
+    problem = (
+        _renderer_request_problem(args)
+        or _bounded_request_problem(args)
+        or _generated_request_problem(args)
+    )
     if problem:
         print(problem, file=sys.stderr)
         return 1
@@ -215,8 +237,44 @@ def _bounded_request_problem(args: argparse.Namespace) -> str | None:
     return None
 
 
+def _generated_request_problem(args: argparse.Namespace) -> str | None:
+    if args.scope != SYNTHETIC_TRANSFER:
+        return None
+    history = (args.preflight_dir, args.historical_cohort, args.historical_cache)
+    if args.smoke_only or any(value is not None for value in history):
+        return "smoke runs, preflights and historical outputs belong to development only"
+    return None
+
+
+def _prepare_generated_run(
+    args: argparse.Namespace,
+    rehearsal: Rehearsal,
+    plan: CategoryPlan,
+    identities: Mapping[str, object],
+) -> dict[str, object]:
+    """Check the evidence, then the authorized tree, before the first scene is loaded."""
+
+    record = require_feature_preparation(
+        scope=args.scope,
+        specification=packaged_specification(),
+        identities=identities,
+        selection=rehearsal.selection,
+        evidence=rehearsal.preparation,
+    )
+    current = synthetic_input_receipt(
+        args.root,
+        plan,
+        specification_fingerprint=str(identities["specification_fingerprint"]),
+        lock_sha256=str(identities["lock_sha256"]),
+    )
+    if current != rehearsal.preparation.inputs:
+        raise IdentityError("input receipt does not describe the current files")
+    return record
+
+
 def _run(args: argparse.Namespace, rehearsal: Rehearsal | None) -> int:
     started = time.perf_counter()
+    scope_plan = category_plan(args.scope)
     workspace = args.workspace.resolve()
     identities = verify_locked_identities(
         workspace=workspace,
@@ -261,7 +319,10 @@ def _run(args: argparse.Namespace, rehearsal: Rehearsal | None) -> int:
     elif output_dir.exists() and any(output_dir.iterdir()):
         raise IdentityError(f"refusing to reuse existing run directory {output_dir}")
 
-    if rehearsal is not None:
+    preparation = None
+    if scope_plan.reserved:
+        preparation = _prepare_generated_run(args, rehearsal, scope_plan, identities)
+    elif rehearsal is not None:
         verify_synthetic_tree(args.root)
     if args.historical_cohort is not None:
         require_full_cohort(args.historical_cohort)
@@ -308,12 +369,11 @@ def _run(args: argparse.Namespace, rehearsal: Rehearsal | None) -> int:
             "PPF predictions",
             "view lists",
         ],
-        "validation_only_dependencies": [
-            "annotations",
-            "historical cohort",
-            "historical cache",
-            "candidate library",
-        ],
+        "validation_only_dependencies": (
+            []
+            if scope_plan.reserved
+            else ["annotations", "historical cohort", "historical cache", "candidate library"]
+        ),
         "code": code_hashes(
             workspace,
             SCIENTIFIC_CODE
@@ -334,6 +394,7 @@ def _run(args: argparse.Namespace, rehearsal: Rehearsal | None) -> int:
         "qualifies_real_run": args.scope == "development" and args.rehearse_views is None,
         "unlisted_sources": identities.get("unlisted_sources", []),
         "preflight_sha256": preflight_sha256,
+        "preparation_sha256": None if preparation is None else fingerprint(preparation),
     }
     manifest["identity"] = identity_record(
         workspace=workspace, manifest=manifest, candidate=candidate
@@ -351,6 +412,8 @@ def _run(args: argparse.Namespace, rehearsal: Rehearsal | None) -> int:
         output_dir.mkdir(parents=True, exist_ok=True)
         write_json_once(manifest_path, manifest)
         write_json_once(output_dir / "ordered_plan.json", plan)
+        if preparation is not None:
+            write_json_once(output_dir / "feature_preparation.json", preparation)
     invocations = output_dir / "invocations"
     invocations.mkdir(exist_ok=True)
     write_json_once(
@@ -372,8 +435,12 @@ def _run(args: argparse.Namespace, rehearsal: Rehearsal | None) -> int:
     telemetry = RunTelemetry(output_dir, workers=args.workers)
     telemetry.sample(event="start")
 
-    meshes = _load_meshes(args.root, inventory)
-    intrinsics = load_camera_yaml(args.root / "toolkit" / "cam" / "Ensenso_DEPTH.yml")
+    if scope_plan.reserved:
+        # Each view loads its own mesh and camera after its generated files are checked.
+        meshes, intrinsics = {}, None
+    else:
+        meshes = _load_meshes(args.root, inventory)
+        intrinsics = load_camera_yaml(args.root / "toolkit" / "cam" / "Ensenso_DEPTH.yml")
     shards_dir = output_dir / "shards"
     observer_dir = output_dir / "observer"
     shards_dir.mkdir(exist_ok=True)
@@ -552,6 +619,7 @@ def _assemble_and_maybe_validate(
     selection: RendererSelection,
 ) -> dict[str, object]:
     telemetry.stage = "assembly"
+    scope_plan = category_plan(args.scope)
     renderer = selection.identity
     bounded = args.rehearse_views is not None
     cohort_dir = output_dir / "cohort"
@@ -559,7 +627,7 @@ def _assemble_and_maybe_validate(
     reused_stages = []
     if (cohort_dir / "cohort_manifest.json").is_file():
         reused_stages.append("cohort_assembly_s")
-        require_cohort_sources(cohort_dir, shards_dir, inventory, renderer)
+        require_cohort_sources(cohort_dir, shards_dir, inventory, renderer, plan=scope_plan)
     else:
         assemble_feature_cohort(
             output_dir=cohort_dir,
@@ -567,6 +635,7 @@ def _assemble_and_maybe_validate(
             inventory=inventory,
             renderer=renderer,
             coverage=BOUNDED_COVERAGE if bounded else FULL_COVERAGE,
+            plan=scope_plan,
         )
     assemble_s = time.perf_counter() - assemble_started
     if args.scope == "synthetic" and rehearsal is None:
@@ -601,9 +670,10 @@ def _assemble_and_maybe_validate(
             source_root=workspace,
             camera_policy=CAMERA_POLICY_GRAM,
             views_per_scene=None,
+            scope_plan=scope_plan,
         )
     bundle_s = time.perf_counter() - prep_started
-    bundle = load_bundle(bundle_dir)
+    bundle = load_bundle(bundle_dir, scope_plan=scope_plan)
     cohort = json.loads((cohort_dir / "cohort_manifest.json").read_text(encoding="utf-8"))
     if bundle["cohort_fingerprint"] != cohort["fingerprint"]:
         raise IntegrityError("stored evidence bundle belongs to another cohort")
@@ -638,6 +708,7 @@ def _assemble_and_maybe_validate(
         preprocess_plan,
         dispatcher,
         resume=run_dir.exists(),
+        scope_plan=scope_plan,
     )
     pooling_s = time.perf_counter() - pool_started
 
@@ -649,9 +720,11 @@ def _assemble_and_maybe_validate(
         assemble_signed_cache(run_dir, cache_dir)
     cache_s = time.perf_counter() - cache_started
 
+    # Reserved labels and their consumers are separate stages that this command never starts.
+    develops = not scope_plan.reserved
     labels_dir = output_dir / "labels"
     label_started = time.perf_counter()
-    if labels_dir.exists():
+    if not develops or labels_dir.exists():
         reused_stages.append("label_generation_s")
     else:
         admitted = cohort["admitted_view_keys"]
@@ -666,7 +739,8 @@ def _assemble_and_maybe_validate(
 
     consume_started = time.perf_counter()
     directions = []
-    for fitting, held_out in (("tube_fitting", "zigzag"), ("zigzag", "tube_fitting")):
+    pairs = (("tube_fitting", "zigzag"), ("zigzag", "tube_fitting")) if develops else ()
+    for fitting, held_out in pairs:
         directions.append(
             consume_development_cache(
                 cache_dir=cache_dir,
@@ -678,7 +752,8 @@ def _assemble_and_maybe_validate(
             )
         )
     consume_s = time.perf_counter() - consume_started
-    _write_json(output_dir / "consumption.json", directions)
+    if develops:
+        _write_json(output_dir / "consumption.json", directions)
 
     validation_started = time.perf_counter()
     validation = _validate(
@@ -691,11 +766,13 @@ def _assemble_and_maybe_validate(
         candidate_enabled=library_path is not None,
         expected_census=DEVELOPMENT_CENSUS if rehearsal is None else rehearsal.census,
         bounded=bounded,
+        plan=scope_plan,
     )
-    validation["consumption_matched"] = all(
-        item["order_preserved"] and item["unsigned_ok"] for item in directions
-    )
-    validation["matched"] = validation["matched"] and validation["consumption_matched"]
+    if develops:
+        validation["consumption_matched"] = all(
+            item["order_preserved"] and item["unsigned_ok"] for item in directions
+        )
+        validation["matched"] = validation["matched"] and validation["consumption_matched"]
     validation_s = time.perf_counter() - validation_started
     _write_json(output_dir / "validation.json", validation)
 
@@ -825,11 +902,19 @@ def _validate(
     candidate_enabled: bool,
     expected_census: Mapping[str, int],
     bounded: bool = False,
+    plan: CategoryPlan = DEVELOPMENT_PLAN,
 ) -> dict[str, object]:
-    """Compare the run with its census and history. A bounded run uses only its own views."""
+    """Compare the run with its census and history. A bounded run uses only its own views.
+
+    A run with reserved categories has neither history nor labels to compare.
+    """
 
     listed = [view.view_key for view in inventory]
-    expected_scenes = None
+    expected_scenes = (
+        {(category, scene) for category in plan.categories for scene in PILOT_SCENES}
+        if plan.reserved
+        else None
+    )
     historical_rows = None
     if historical_cohort is not None:
         historical_rows = read_csv(historical_cohort / "candidates.csv")
@@ -841,7 +926,7 @@ def _validate(
     admitted = int(manifest["n_admitted_views"])
     excluded = int(manifest["n_excluded_views"])
     empty_lists = len(manifest.get("empty_view_keys") or [])
-    entries = {view.view_key: _prediction_count(root, view) for view in inventory}
+    entries = {view.view_key: _prediction_count(root, view, plan) for view in inventory}
     source_entries = sum(entries.values())
     if bounded:
         historical_manifest = json.loads(
@@ -876,16 +961,17 @@ def _validate(
         "n_candidate_mismatch": sum(int(item.get("n_mismatch") or 0) for item in receipts),
         "candidate_enabled": candidate_enabled,
     }
-    labels = read_label_rows(output_dir / "labels")
-    payload["label_keys"] = key_coverage(
-        [row["candidate_key"] for row in labels], [row["candidate_key"] for row in rows]
-    )
     matched = (
         bool(census["matched"])
         and payload["n_candidate_mismatch"] == 0
         and payload["n_compared_candidate"] == (valid if candidate_enabled else 0)
-        and payload["label_keys"]["exact"]
     )
+    if not plan.reserved:
+        labels = read_label_rows(output_dir / "labels")
+        payload["label_keys"] = key_coverage(
+            [row["candidate_key"] for row in labels], [row["candidate_key"] for row in rows]
+        )
+        matched = matched and payload["label_keys"]["exact"]
     if historical_cohort is not None:
         ledger = compare_feature_ledger(rows, historical_rows)
         payload["historical_ledger"] = ledger
@@ -919,12 +1005,12 @@ def _validate(
     return payload
 
 
-def _prediction_count(root: Path, view) -> int:
+def _prediction_count(root: Path, view, plan: CategoryPlan) -> int:
     from pose_verification.datasets.inference_view import inference_paths
     from pose_verification.datasets.robi_scene import load_pose_table
     from pose_verification.geometry.transforms import PPF_POLICY_ORIENTED, check_ppf_transform
 
-    paths = inference_paths(root, view)
+    paths = inference_paths(root, view, plan=plan)
     predictions = load_pose_table(
         paths["predictions"],
         checker=lambda matrix: check_ppf_transform(matrix, PPF_POLICY_ORIENTED),

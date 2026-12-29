@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pose_verification
 from pose_verification.datasets.archives import sha256_file
-from pose_verification.datasets.inference_view import require_development_scope
+from pose_verification.datasets.category_plan import category_plan
 from pose_verification.protocol.freeze import (
     PACKAGE,
     lock_problems,
@@ -144,7 +144,12 @@ def verify_candidate_identities(
 
 
 SCIENTIFIC_CODE = (
+    "src/pose_verification/datasets/category_plan.py",
+    "src/pose_verification/datasets/fixture_root.py",
     "src/pose_verification/datasets/inference_view.py",
+    "src/pose_verification/datasets/robi_inventory.py",
+    "src/pose_verification/datasets/robi_layout.py",
+    "src/pose_verification/datasets/robi_scene.py",
     "src/pose_verification/evaluation/eligibility.py",
     "src/pose_verification/evaluation/evidence_cache.py",
     "src/pose_verification/evaluation/feature_store.py",
@@ -153,6 +158,9 @@ SCIENTIFIC_CODE = (
     "src/pose_verification/evaluation/observer_evidence.py",
     "src/pose_verification/evaluation/renderer_dispatch.py",
     "src/pose_verification/evaluation/support.py",
+    "src/pose_verification/geometry/camera.py",
+    "src/pose_verification/geometry/mesh.py",
+    "src/pose_verification/geometry/transforms.py",
     "src/pose_verification/rendering/depth.py",
 )
 CANDIDATE_CODE = (
@@ -178,6 +186,7 @@ RENDERER_CHECK_CODE = (
 )
 DOWNSTREAM_CODE = (
     "src/pose_verification/evaluation/cache_consume.py",
+    "src/pose_verification/evaluation/category_symmetry.py",
     "src/pose_verification/evaluation/label_store.py",
     "src/pose_verification/evaluation/reconcile_features.py",
 )
@@ -195,6 +204,7 @@ INPUT_FIELDS = (
     "bounded_views_per_category",
     "skip_candidate",
     "preflight_sha256",
+    "preparation_sha256",
 )
 
 
@@ -325,7 +335,7 @@ def environment_record() -> dict[str, object]:
 
 
 def ordered_plan(view_keys: Sequence[str], *, scope: str) -> dict[str, object]:
-    require_development_scope(scope)
+    category_plan(scope)
     keys = list(view_keys)
     if len(keys) != len(set(keys)):
         raise IdentityError("ordered key plan contains duplicates")

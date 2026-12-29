@@ -11,6 +11,7 @@ import time
 import uuid
 
 from pose_verification.datasets.archives import sha256_file
+from pose_verification.datasets.category_plan import DEVELOPMENT_PLAN, CategoryPlan
 from pose_verification.preprocessing.bundle import load_bundle
 from pose_verification.preprocessing.plan import TENSOR_SHAPE, validate_plan
 from pose_verification.preprocessing.storage import (
@@ -244,13 +245,14 @@ def observed_concurrency(receipts: Sequence[Mapping]) -> int:
 
 
 def execute_plan(bundle_dir: Path, run_dir: Path, plan: Mapping, dispatcher: Dispatcher, *,
-                 resume: bool = False, run_id: str | None = None) -> dict:
+                 resume: bool = False, run_id: str | None = None,
+                 scope_plan: CategoryPlan = DEVELOPMENT_PLAN) -> dict:
     """Run pending tasks, validate every durable result and publish the manifest."""
 
     started = time.perf_counter()
     run_id = safe_id(run_id or uuid.uuid4().hex[:12])
     run_dir = Path(run_dir)
-    bundle = load_bundle(bundle_dir)
+    bundle = load_bundle(bundle_dir, scope_plan=scope_plan)
     plan = validate_plan(plan, bundle)
     open_run(run_dir, plan, resume=resume)
     before = reconcile(run_dir, plan, bundle)

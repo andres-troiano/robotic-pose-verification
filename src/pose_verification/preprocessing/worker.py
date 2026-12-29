@@ -15,6 +15,7 @@ import uuid
 import numpy as np
 
 from pose_verification.datasets.archives import sha256_file
+from pose_verification.datasets.category_plan import category_plan
 from pose_verification.evaluation.evidence_cache import STATUS_SCORED, read_view_cache, restore_native_maps
 from pose_verification.models.spatial_cache import _array_sha256, _maps_sha256
 from pose_verification.models.spatial_maps import pooled_signed_tensor, preprocessing_fingerprint
@@ -192,7 +193,9 @@ def run_attempt(bundle_dir: Path, run_dir: Path, descriptor: Mapping, *, fault: 
     bundle_dir, run_dir = Path(bundle_dir), Path(run_dir)
     plan = read_json(run_dir / "plan.json")
     task = find_task(plan, descriptor)
-    bundle = load_bundle(bundle_dir, verify_files=False)
+    # The coordinator checked this stored plan against the scope its caller asked for.
+    scope_plan = category_plan(plan.get("scope", "development"))
+    bundle = load_bundle(bundle_dir, verify_files=False, scope_plan=scope_plan)
     _check_task(task, bundle)
     attempt_id = safe_id(f"{safe_id(descriptor['run_id'])}-{uuid.uuid4().hex}")
     attempt_dir = run_dir / "attempts" / task["task_id"] / attempt_id

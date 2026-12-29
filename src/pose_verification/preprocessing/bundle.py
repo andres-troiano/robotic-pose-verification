@@ -7,12 +7,8 @@ from pathlib import Path
 import shutil
 
 from pose_verification.datasets.archives import sha256_file
-from pose_verification.datasets.cohort import (
-    DEVELOPMENT_CATEGORIES,
-    cohort_fingerprint,
-    load_cohort_manifest,
-)
-from pose_verification.datasets.robi_inventory import parse_view_key
+from pose_verification.datasets.category_plan import DEVELOPMENT_PLAN, CategoryPlan, ScopeError
+from pose_verification.datasets.cohort import cohort_fingerprint, load_cohort_manifest
 from pose_verification.evaluation.development import read_csv
 from pose_verification.evaluation.eligibility import candidate_is_fitting_eligible
 from pose_verification.evaluation.evidence_cache import (
@@ -44,14 +40,18 @@ EVIDENCE_FILES = ("evidence.npz", "evidence.json")
 COUNT_FIELDS = ("silhouette_pixels", "agreement", "nearer", "farther", "missing")
 
 
-def _require_development(view_key: str):
+def _planned_view(view_key: str, plan: CategoryPlan):
     try:
-        spec = parse_view_key(view_key)
+        return plan.parse_view_key(view_key)
     except ValueError as exc:
-        raise IntegrityError(f"preprocessing is limited to development views: {view_key}") from exc
-    if spec.category not in DEVELOPMENT_CATEGORIES:
-        raise IntegrityError(f"preprocessing is limited to development views: {view_key}")
-    return spec
+        raise IntegrityError(f"preprocessing is limited to {plan.scope} views: {view_key}") from exc
+
+
+def _require_scope(payload: Mapping[str, object], plan: CategoryPlan) -> None:
+    try:
+        plan.require_record(payload)
+    except ScopeError as exc:
+        raise IntegrityError(str(exc)) from exc
 
 
 def _shard_path(source_root: Path, record: Mapping[str, object]) -> Path:
@@ -80,15 +80,17 @@ def _check_source_file(shard: Path, marker: Mapping, name: str) -> None:
         raise IntegrityError(f"source {name} does not match its completion marker for {marker['view_key']}")
 
 
-def load_workload(cohort_dir: Path, *, source_root: Path, camera_policy: str) -> dict:
-    """Inventory admitted development views using keys and evidence metadata only."""
+def load_workload(cohort_dir: Path, *, source_root: Path, camera_policy: str,
+                  scope_plan: CategoryPlan = DEVELOPMENT_PLAN) -> dict:
+    """Inventory the admitted views of one scope using keys and evidence metadata only."""
 
     cohort_dir = Path(cohort_dir)
     manifest = load_cohort_manifest(cohort_dir, camera_policy=camera_policy)
+    _require_scope(manifest, scope_plan)
     policy = camera_policy_name(manifest["camera_policy"])
     admitted = list(manifest["admitted_view_keys"])
     for view_key in admitted:
-        _require_development(view_key)
+        _planned_view(view_key, scope_plan)
     sources = read_json(cohort_dir / "view_sources.json")
     fitting = list(read_json(cohort_dir / "fitting_eligible_index.json")["keys"])
     expected = cohort_fingerprint(
@@ -112,7 +114,7 @@ def load_workload(cohort_dir: Path, *, source_root: Path, camera_policy: str) ->
     views = []
     eligible_all: list[str] = []
     for view_key in admitted:
-        spec = _require_development(view_key)
+        spec = _planned_view(view_key, scope_plan)
         shard = _shard_path(source_root, sources[view_key])
         marker = _verified_marker(shard, view_key, sources[view_key])
         _check_source_file(shard, marker, "evidence.json")
@@ -198,7 +200,8 @@ def _evidence_record(bundle_dir: Path, position: int, view_key: str, maps: list[
 
 
 def write_bundle(bundle_dir: Path, *, cohort_id: str, camera_policy: str, ledger: Sequence[Mapping],
-                 evidence: Mapping[str, list[CachedCandidateMap]], selection: Mapping) -> dict:
+                 evidence: Mapping[str, list[CachedCandidateMap]], selection: Mapping,
+                 scope_plan: CategoryPlan = DEVELOPMENT_PLAN) -> dict:
     """Write a bundle from already verified eligible maps keyed by view."""
 
     bundle_dir = Path(bundle_dir)
@@ -211,7 +214,7 @@ def write_bundle(bundle_dir: Path, *, cohort_id: str, camera_policy: str, ledger
     try:
         views = []
         for entry in ledger:
-            _require_development(entry["view_key"])
+            _planned_view(entry["view_key"], scope_plan)
             if not entry["selected"]:
                 continue
             maps = list(evidence.get(entry["view_key"], []))
@@ -234,6 +237,7 @@ def write_bundle(bundle_dir: Path, *, cohort_id: str, camera_policy: str, ledger
             views.append(_evidence_record(staging, len(views), entry["view_key"], maps, candidates))
         body = {
             "schema": BUNDLE_SCHEMA,
+            **scope_plan.record,
             "cohort_fingerprint": cohort_id,
             "camera_policy": camera_policy,
             "preprocessing": PREPROCESSING_CONTRACT,
@@ -255,11 +259,12 @@ def write_bundle(bundle_dir: Path, *, cohort_id: str, camera_policy: str, ledger
 
 
 def build_bundle(cohort_dir: Path, bundle_dir: Path, *, source_root: Path, camera_policy: str,
-                 views_per_scene: int | None) -> dict:
-    """Verify selected development evidence and write a minimal private bundle."""
+                 views_per_scene: int | None, scope_plan: CategoryPlan = DEVELOPMENT_PLAN) -> dict:
+    """Verify selected evidence and write a minimal private bundle."""
 
     cohort_dir = Path(cohort_dir)
-    workload = load_workload(cohort_dir, source_root=source_root, camera_policy=camera_policy)
+    workload = load_workload(cohort_dir, source_root=source_root, camera_policy=camera_policy,
+                             scope_plan=scope_plan)
     selected = set(select_views(workload, views_per_scene=views_per_scene))
     sources = read_json(cohort_dir / "view_sources.json")
     rows = {
@@ -300,6 +305,7 @@ def build_bundle(cohort_dir: Path, bundle_dir: Path, *, source_root: Path, camer
         ledger=ledger,
         evidence=evidence,
         selection=selection,
+        scope_plan=scope_plan,
     )
 
 
@@ -313,7 +319,10 @@ def bundle_files(bundle: Mapping) -> list[str]:
     return files
 
 
-def load_bundle(bundle_dir: Path, *, verify_files: bool = True) -> dict:
+def load_bundle(bundle_dir: Path, *, verify_files: bool = True,
+                scope_plan: CategoryPlan = DEVELOPMENT_PLAN) -> dict:
+    """Read a bundle of the expected scope. The bundle cannot choose its own scope."""
+
     bundle_dir = Path(bundle_dir)
     bundle = read_json(bundle_dir / BUNDLE_FILE)
     if bundle.get("schema") != BUNDLE_SCHEMA:
@@ -325,9 +334,10 @@ def load_bundle(bundle_dir: Path, *, verify_files: bool = True) -> dict:
         raise IntegrityError("evidence bundle preprocessing fingerprint is stale")
     if bundle["code_convention"] != CODE_CONVENTION or bundle["evidence_schema"] != EVIDENCE_SCHEMA:
         raise IntegrityError("evidence bundle uses another evidence encoding")
+    _require_scope(bundle, scope_plan)
     selected = {}
     for entry in bundle["ledger"]:
-        _require_development(entry["view_key"])
+        _planned_view(entry["view_key"], scope_plan)
         if entry["selected"]:
             selected[entry["view_key"]] = entry
     keys = [c["candidate_key"] for v in bundle["views"] for c in v["candidates"]]

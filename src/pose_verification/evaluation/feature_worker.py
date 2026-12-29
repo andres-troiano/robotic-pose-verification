@@ -10,11 +10,12 @@ from pathlib import Path
 import os
 import time
 
+from pose_verification.datasets.category_plan import ScopeError, category_plan
 from pose_verification.datasets.inference_view import (
     inference_paths,
     load_view_inference,
 )
-from pose_verification.datasets.robi_inventory import ViewSpec, parse_view_key, shard_dir
+from pose_verification.datasets.robi_inventory import ViewSpec, shard_dir
 from pose_verification.evaluation.development import read_csv
 from pose_verification.evaluation.evidence_cache import encode_candidate_map, verify_cached_candidate
 from pose_verification.evaluation.feature_store import (
@@ -50,7 +51,7 @@ _WORKER: dict[str, object] = {}
 
 def init_worker(
     meshes: dict[str, TriangleMesh],
-    intrinsics: CameraIntrinsics,
+    intrinsics: CameraIntrinsics | None,
     library_path: str | None,
     observer_dir: str | None,
     provenance: dict[str, object] | None = None,
@@ -61,6 +62,10 @@ def init_worker(
     selection = renderer or RendererSelection()
     if selection.compiled and library_path:
         raise ValueError("the compiled renderer cannot also be observed as a candidate")
+    plan = category_plan(selection.scope)
+    if plan.reserved and (meshes or intrinsics is not None or library_path):
+        raise ScopeError("reserved categories take their mesh and camera from the fixture")
+    _WORKER["plan"] = plan
     _WORKER["renderer"] = ActiveRenderer(selection)
     _WORKER["meshes"] = meshes
     _WORKER["intrinsics"] = intrinsics
@@ -77,10 +82,12 @@ def process_view(task: dict) -> dict:
     started = time.perf_counter()
     root = Path(task["root"])
     shards_dir = Path(task["shards_dir"])
-    view = parse_view_key(task["view_key"])
-    paths = inference_paths(root, view)
-    hashes = feature_input_hashes(paths)
+    plan = _WORKER["plan"]
+    view = plan.parse_view_key(task["view_key"])
+    paths = inference_paths(root, view, plan=plan)
     renderer: ActiveRenderer = _WORKER["renderer"]
+    renderer.authorize_inputs(root, paths)
+    hashes = feature_input_hashes(paths)
     renderer.check_inputs(root, paths, hashes)
     calls_before = renderer.native_calls
     shard = shard_dir(shards_dir, view)
@@ -116,6 +123,7 @@ def process_view(task: dict) -> dict:
         mesh=mesh,
         intrinsics=_WORKER.get("intrinsics"),
         view_listed=True,
+        plan=plan,
     )
     render_started = time.perf_counter()
     excluded = excluded_view_features(scene)

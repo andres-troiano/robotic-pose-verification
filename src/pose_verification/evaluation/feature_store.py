@@ -1,4 +1,4 @@
-"""Atomic feature shards and a label-free development cohort."""
+"""Atomic feature shards and a label-free cohort."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import shutil
 from pathlib import Path
 
 from pose_verification.datasets.archives import sha256_file
+from pose_verification.datasets.category_plan import DEVELOPMENT_PLAN, CategoryPlan
 from pose_verification.datasets.cohort import COHORT_SCHEMA, cohort_fingerprint
 from pose_verification.datasets.inference_view import INFERENCE_INPUT_NAMES
 from pose_verification.datasets.robi_inventory import ViewSpec, shard_dir
@@ -233,12 +234,15 @@ def require_cohort_sources(
     shards_dir: Path,
     inventory: Sequence[ViewSpec],
     renderer: Mapping[str, str],
+    *,
+    plan: CategoryPlan = DEVELOPMENT_PLAN,
 ) -> None:
     """Check that a stored cohort still describes the current shards and renderer."""
 
     cohort_dir = Path(cohort_dir)
     manifest = json.loads((cohort_dir / "cohort_manifest.json").read_text(encoding="utf-8"))
     sources = json.loads((cohort_dir / "view_sources.json").read_text(encoding="utf-8"))
+    plan.require_record(manifest)
     if manifest.get("renderer_identity") != dict(renderer):
         raise IntegrityError("stored cohort has a missing or different renderer identity")
     listed = [view.view_key for view in inventory]
@@ -272,12 +276,15 @@ def assemble_feature_cohort(
     camera_policy: str = CAMERA_POLICY_GRAM,
     renderer: Mapping[str, str] = PYTHON_IDENTITY,
     coverage: str = FULL_COVERAGE,
+    plan: CategoryPlan = DEVELOPMENT_PLAN,
 ) -> dict[str, object]:
     """Publish a label-free cohort that the existing preprocessing bundle can read."""
 
     output_dir = Path(output_dir)
     if output_dir.exists() and any(output_dir.iterdir()):
         raise IntegrityError(f"refusing to overwrite feature cohort {output_dir}")
+    for view in inventory:
+        plan.require_category(view.category)
     require_one_renderer(shards_dir, inventory, renderer)
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -328,6 +335,7 @@ def assemble_feature_cohort(
     )
     manifest = {
         "schema": COHORT_SCHEMA,
+        **plan.record,
         "camera_policy": camera_policy_record(camera_policy),
         "ppf_policy": PPF_POLICY_ORIENTED,
         "annotation_policy": "strict",

@@ -3,7 +3,8 @@
 The Python renderer is the default for synthetic fixtures. The compiled renderer is
 selected for the generated synthetic tree, or for development data after the frozen
 specification, its issued lock and an attested local qualification were verified.
-No selection exists for reserved data.
+The seven-category scope accepts only the generated tree, with either renderer. No
+selection exists for reserved data.
 """
 
 from __future__ import annotations
@@ -15,7 +16,8 @@ import hashlib
 from pathlib import Path
 import tempfile
 
-from pose_verification.datasets.inference_view import ScopeError
+from pose_verification.datasets.category_plan import SYNTHETIC_TRANSFER, ScopeError, category_plan
+from pose_verification.datasets.fixture_root import authorize_fixture_root
 from pose_verification.datasets.synthetic_scenes import require_synthetic_inputs
 from pose_verification.evaluation.run_guard import DEPTH_SHA256, IdentityError
 from pose_verification.protocol.specification import fingerprint, packaged_specification
@@ -44,10 +46,15 @@ class RendererSelection:
 
 @dataclass(frozen=True)
 class Rehearsal:
-    """A run over the generated synthetic tree, with the counts that tree must produce."""
+    """A run over the generated synthetic tree, with the counts that tree must produce.
+
+    A seven-category run also needs ``preparation``, the ``PreparationEvidence`` that is
+    checked before its first scene is read.
+    """
 
     selection: RendererSelection
     census: Mapping[str, int]
+    preparation: object = None
 
 
 def select_compiled_renderer(
@@ -59,12 +66,12 @@ def select_compiled_renderer(
 ) -> RendererSelection:
     """Check scope, build and host before any library is loaded or output is created."""
 
-    if scope != "synthetic":
+    if scope not in ("synthetic", SYNTHETIC_TRANSFER):
         raise ScopeError(f"this entry point cannot produce compiled features in {scope} scope")
     identity = require_qualified_build(
         library=library, build_record=build_record, local_record=local_record
     )
-    return RendererSelection(identity=identity, library_path=str(library))
+    return RendererSelection(identity=identity, library_path=str(library), scope=scope)
 
 
 def activate_development_renderer(
@@ -104,8 +111,7 @@ class ActiveRenderer:
         self.identity = dict(selection.identity)
         self.compiled = selection.compiled
         self.scope = selection.scope
-        if self.compiled and self.scope not in ("synthetic", "development"):
-            raise ScopeError(f"the compiled renderer cannot run in {self.scope} scope")
+        self.plan = category_plan(self.scope)
         self.native_calls = 0
         self.render: Callable = render_depth
         if selection.compiled:
@@ -114,13 +120,23 @@ class ActiveRenderer:
             )
             self.render = self._render_compiled
 
+    @property
+    def generated_only(self) -> bool:
+        return bool(self.plan.reserved) or (self.compiled and self.scope == "synthetic")
+
+    def authorize_inputs(self, root: Path, paths: Mapping[str, Path]) -> None:
+        """Call before the inputs are hashed, because hashing opens them."""
+
+        if self.generated_only:
+            authorize_fixture_root(root, self.plan, paths.values())
+
     def check_inputs(
         self, root: Path, paths: Mapping[str, Path], hashes: Mapping[str, str]
     ) -> None:
-        """Outside development, refuse compiled rendering of anything but generated files."""
+        """Refuse other files wherever only the generated tree is allowed."""
 
-        if self.compiled and self.scope == "synthetic":
-            require_synthetic_inputs(root, paths, hashes)
+        if self.generated_only:
+            require_synthetic_inputs(root, paths, hashes, self.plan)
 
     def _render_compiled(self, mesh, object_to_camera, intrinsics):
         rendered = render_depth_compiled(mesh, object_to_camera, intrinsics, self._library)
