@@ -16,7 +16,11 @@ from pose_verification.datasets.robi_inventory import (
     PILOT_SENSOR,
     parse_listed_view_ids,
 )
-from pose_verification.datasets.robi_layout import ROBI_LAYOUTS, category_layout
+from pose_verification.datasets.robi_layout import (
+    ROBI_LAYOUTS,
+    baseline_folder,
+    category_layout,
+)
 from pose_verification.protocol.specification import TRANSFER_TARGETS
 
 BASELINE_DOWNLOAD = (
@@ -419,6 +423,7 @@ def _extract_scene_members(
 
 def _extract_ppf_members(root: Path, category: str) -> None:
     spec = category_layout(category)
+    source_folder = baseline_folder(category)
     archive_path = root / "archives" / "Baseline_results.zip"
     if not archive_path.is_file():
         raise FileNotFoundError(f"PPF source archive missing at {archive_path}")
@@ -429,7 +434,7 @@ def _extract_ppf_members(root: Path, category: str) -> None:
             items.append(
                 (
                     (
-                        f"Baseline_results/{PILOT_SENSOR}/{spec.folder}/PPF/"
+                        f"Baseline_results/{PILOT_SENSOR}/{source_folder}/PPF/"
                         f"Scene{scene}/view_{view_id}.json"
                     ),
                     (

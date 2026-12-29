@@ -55,11 +55,25 @@ TRANSFER_LAYOUTS = {
 
 ROBI_LAYOUTS = {**CATEGORIES, **TRANSFER_LAYOUTS}
 
+# Ensenso PPF members keep the scene-folder spelling except DIN connector,
+# which the official Baseline_results archive stores as DIN_Connector.
+BASELINE_FOLDERS = {
+    **{key: spec.folder for key, spec in ROBI_LAYOUTS.items()},
+    "din_connector": "DIN_Connector",
+}
+
 
 def category_layout(category: str) -> CategorySpec:
     if category not in ROBI_LAYOUTS:
         raise ValueError(f"unsupported category: {category}")
     return ROBI_LAYOUTS[category]
+
+
+def baseline_folder(category: str) -> str:
+    """Return the Ensenso PPF folder name used inside Baseline_results."""
+
+    category_layout(category)
+    return BASELINE_FOLDERS[category]
 
 
 def listed_layout_inventory(root: Path, categories: list[str] | tuple[str, ...]) -> list[ViewSpec]:

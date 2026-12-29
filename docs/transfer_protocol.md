@@ -73,6 +73,8 @@ uv run python -m pose_verification.cli.preflight_transfer \
 
 The reserved check reads lists, ordinary depth, camera metadata, visibility records, annotations and PPF proposals. It compares grouping signatures across all 63 scenes, including the development categories. It does not train, label, score or reconstruct. Camera sequences, scene numbers and file hashes alone are not treated as shared physical arrangements.
 
+Scene archives use `DIN_connector` and `DSub_connector`. The official Ensenso PPF members use `DIN_Connector` for DIN connector and `DSub_connector` for D-Sub connector. Local prediction paths keep the scene-folder names so inventory checks can find the extracted files.
+
 Synthetic fixtures may exercise the transfer command with `--evidence synthetic`. Development or synthetic evidence cannot be claimed as a real transfer check.
 
 No outer run has been performed. Version 3 does not implement the M3 runner, reserved-category reconstruction or transfer labels.
