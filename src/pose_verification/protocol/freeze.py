@@ -199,6 +199,12 @@ def issuance_record(lock: Mapping[str, object], lock_sha256: str) -> dict[str, o
     }
 
 
+def record_bytes(payload: object) -> bytes:
+    """Return the one stored form of a protocol record."""
+
+    return (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
 def packaged_issuance() -> dict[str, object]:
     """Return the record of the issued lock, or refuse a version that was only staged."""
 

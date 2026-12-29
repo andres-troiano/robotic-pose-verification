@@ -39,17 +39,19 @@ from pose_verification.protocol.specification import (
     fingerprint,
 )
 
+from issued_lock_location import LOCKS
+
 
 def pytest_configure(config) -> None:
     """Refuse local datasets and stored outputs in this process and in every subprocess.
 
-    Only the issued lock and an explicitly configured native build stay readable.
+    Only the known protocol locks and an explicitly configured native build stay readable.
     """
 
     data = [config.rootpath / name for name in ("data", "artifacts")]
     # Collection inspects the folders beside ``tests``, so these are left out of it too.
     config.option.ignore = [*(config.option.ignore or []), *(str(path) for path in data)]
-    allowed = [data[1] / "models/transfer_protocol_v4/lock_manifest.json"]
+    allowed = [config.rootpath / path for path in LOCKS]
     library = os.environ.get("POSE_VERIFICATION_NATIVE_LIBRARY")
     if library:
         path = config.rootpath / library

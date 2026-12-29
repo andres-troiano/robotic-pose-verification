@@ -44,8 +44,9 @@ from verified_input_fixtures import (
     trust_generated_parts,
     write_inputs,
 )
+from issued_lock_location import issued_lock
 
-LOCK = "artifacts/models/transfer_protocol_v4/lock_manifest.json"
+LOCK = issued_lock(Path("."))
 DESIGN = "internal/project_design.md"
 
 

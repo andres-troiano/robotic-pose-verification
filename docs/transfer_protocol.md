@@ -28,6 +28,30 @@ Version 4 changes how isolated proposals are rendered and nothing else in the sc
 
 `pose_verification.cli.freeze_protocol` stages a lock, a geometry record rebound to the new version and a structural evidence record in a new directory. Its `issue` command derives all three again and then writes `src/pose_verification/protocol/issued_lock.json` once. That file holds the hash of the lock, so it is the one package file the lock cannot list. A version without it is only staged and cannot process development data. The lock, the design and the measured records are not published.
 
+`replace` exchanges the issued lock for a reviewed one under the same specification, for example after a code change. `issue` never overwrites a record.
+
+```bash
+uv run python -m pose_verification.cli.freeze_protocol replace \
+  --staged-dir STAGED --predecessor-dir ISSUED \
+  --expected-predecessor SHA256 --expected-successor SHA256 \
+  --history-dir HISTORY --reason TEXT \
+  --design DESIGN \
+  --preflight-dir DIR --preflight-run-manifest FILE \
+  --original-geometry FILE --original-lock FILE \
+  --library FILE --build-record FILE --local-record FILE
+```
+
+The command requires all of the following before it writes anything:
+
+- both given hashes, the issued record and the two directories form one chain;
+- the two locks differ in their sources only, so the specification, design, dependencies and geometry stay the same;
+- the staged files equal the ones derived again from the current tree and the original evidence;
+- every reused structural check is still supported, and the attested build and host still match.
+
+It then copies the old record and a list of the changed sources to the history directory, which must be outside the package, and checks the chain again. The new record takes effect in one atomic rename. An interrupted command leaves either the old or the new lock in force and can be repeated with the same arguments. Two issuers cannot run at once. The command never restores an old record.
+
+A replacement gives the code a new identity. Receipts, features, gates and runs bound to the old lock are refused, and no gate counts as passed.
+
 Issuing a version does not qualify a machine and does not permit a run. The compiled renderer also needs a local qualification record with an operator attestation, and transfer has the separate requirements listed under "Launch requirements".
 
 A frozen procedure is not a certified geometry instance. `require_frozen` accepts the version 4 specification only. Outer execution also requires a matching CAD geometry record bound to archive and member hashes, units, measurement parameters, axis transforms, grid sizes and the specification fingerprint. Synthetic geometry may exercise the evaluator and cannot authorize a run. The nine original preflight conditions remain in force.
@@ -150,14 +174,18 @@ Later commands do not hash the archives again. They compare file metadata and sc
 - the exact renderer comparison on the reserved sample, with the current comparison code;
 - no package file added after the lock.
 
-`pose_verification.cli.check_transfer_launch` prints what is missing. It does not read prepared outputs, so it always lists the two gates as outstanding. No outer run has been performed on real data.
+`pose_verification.cli.check_transfer_launch` reports prerequisites only: the lock, unlisted files and structural evidence. It takes no input receipt, renderer comparison or prepared output, so it lists those requirements and both gates as open even when they exist, and it always ends with a nonzero status. Its output can show a broken prerequisite but cannot authorize a fold.
+
+To inspect the actual gates before training, use `pose_verification.cli.run_transfer gates`, which derives them from the finished outputs and writes them for review. No outer run has been performed on real data.
 
 ### Gate records
 
 `pose_verification.evaluation.preparation_gates` derives both gates from finished outputs. It accepts no success flag, opens no label and needs no trained model.
 
-- `isolated_reconstruction` requires complete development and reserved ledgers, counts equal to the specification, and a passed renderer comparison whose sample comes from the reserved ledger.
+- `isolated_reconstruction` requires complete development and reserved ledgers, listed counts equal to the specification, and a passed renderer comparison whose sample comes from the reserved ledger.
 - `bounded_memory_cache` requires the two signed stores to form one read-only cache in plan order. It reads that cache for all five folds in batches of the training size and derives unsigned maps on demand.
+
+The listed counts come from the proposal lists, which are read again with their hashes checked. Every admitted view must hold exactly its listed proposals, with the same indices, validity and reasons. A view may be absent only if its own camera pose fails the camera rule. A missing proposal or empty view therefore stops the gate in every category, including those with excluded cameras. This check does not render, so it cannot detect a visible proposal whose stored maps were consistently changed to off-image.
 
 Any problem raises an error, so a failed gate is never written. The records bind the specification, lock, inputs, geometry, preparation, parity and both feature stores. The cache gate shows that reads are bounded. It is not a measurement of peak memory at full scale.
 
@@ -172,10 +200,11 @@ Preparing features is a narrower permission than launching a fold. The two gates
 - a structural evidence record that the original evidence supports, and the certified geometry record bound to it;
 - an input receipt that covers every planned file and has no extra scene folder.
 
-A plain flag is not accepted as evidence. The current source tree differs from the issued lock, so the verification, preparation and run commands refuse to start until a reviewed lock covers it. They have run only on generated fixtures:
+A plain flag is not accepted as evidence. The verification, preparation and run commands refuse to start when the source tree differs from the issued lock. They have run only on generated fixtures:
 
 ```bash
-uv run pytest tests/evaluation/test_preparation_gates.py tests/evaluation/test_transfer_run.py tests/cli/test_run_transfer.py
+uv run pytest tests/evaluation/test_preparation_gates.py tests/evaluation/test_source_inventory.py \
+  tests/evaluation/test_transfer_run.py tests/cli/test_run_transfer.py tests/cli/test_lock_replacement.py
 ```
 
 One of these tests completes all 30 network fits with the frozen settings on small generated inputs. Most orchestration tests use an untrained stand-in for the network pair and say so.

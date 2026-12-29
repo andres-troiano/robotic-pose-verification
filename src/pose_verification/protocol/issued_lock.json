@@ -1,6 +1,6 @@
 {
   "authorizes_outer_run": false,
-  "lock_sha256": "7b965df77b3d129ea60dd6f3de6e5560e2e30646ae00c30e127691924debed30",
+  "lock_sha256": "3e0f0aa728fc5a552485792fb7a0b72769d37193b4c73ac08fe90da15cd27011",
   "schema": "transfer_lock_issuance",
   "specification_fingerprint": "78350a631e563975161ea58f63d9368d913cb99545cec65e50dbd01c8ebac06d",
   "version": 4

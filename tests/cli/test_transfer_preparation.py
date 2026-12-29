@@ -17,6 +17,7 @@ from pose_verification.evaluation import reserved_features
 from pose_verification.evaluation.run_guard import IdentityError
 
 from feature_fixtures import install_stand_in_build, install_stand_in_renderer, recorded_opens
+from issued_lock_location import LOCKS
 from seven_category_fixtures import identities, rehearsal
 from verified_input_fixtures import (
     ANCHORS,
@@ -31,7 +32,7 @@ from verified_input_fixtures import (
 )
 
 WORKSPACE = Path(pose_verification.__file__).resolve().parents[2]
-LOCK = "artifacts/models/transfer_protocol_v4/lock_manifest.json"
+LOCK = LOCKS[0]
 DESIGN = "internal/project_design.md"
 DEPTH = "Gear/Scene_2/Ensenso/Depth/DEPTH_view_10.png"
 
@@ -142,8 +143,12 @@ def test_current_tree_or_missing_lock_stops_before_the_dataset(root, tmp_path, c
     not (WORKSPACE / LOCK).is_file() or not (WORKSPACE / DESIGN).is_file(),
     reason="the unpublished lock and design are absent",
 )
-def test_original_lock_refuses_the_commands_in_this_tree(root, tmp_path, capsys) -> None:
-    """The issued lock describes the tree without these commands, so it must refuse them."""
+def test_first_issued_lock_does_not_start_the_commands_in_this_tree(root, tmp_path, capsys) -> None:
+    """The first lock of this version describes a tree without these commands.
+
+    It is refused while it is in force, because the sources differ, and after a replacement,
+    because the issued record names another lock.
+    """
 
     arguments = _issued_arguments(tmp_path)
     arguments[arguments.index("--design") + 1] = str(WORKSPACE / DESIGN)
@@ -152,7 +157,9 @@ def test_original_lock_refuses_the_commands_in_this_tree(root, tmp_path, capsys)
         assert verify_transfer_inputs.main(
             [*arguments, "--root", str(root), "--output-dir", str(tmp_path / "receipt")]
         ) == 1
-    assert "hash conflict" in capsys.readouterr().err
+    refusals = ("locked source hash conflict", "lock SHA-256 does not match the issued identity")
+    error = capsys.readouterr().err
+    assert any(text in error for text in refusals), error
     assert not [path for path in opened if str(root) in path]
     assert not (tmp_path / "receipt").exists()
 

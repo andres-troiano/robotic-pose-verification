@@ -19,10 +19,8 @@ from pose_verification.datasets.category_plan import (
     ScopeError,
     category_plan,
 )
-from pose_verification.datasets.inference_view import inference_paths
 from pose_verification.datasets.input_receipt import InputReceipt
 from pose_verification.datasets.robi_inventory import PILOT_SCENES, ViewSpec
-from pose_verification.datasets.robi_scene import load_pose_table
 from pose_verification.evaluation.development_source import require_development_features
 from pose_verification.evaluation.feature_store import (
     assemble_feature_cohort,
@@ -48,11 +46,8 @@ from pose_verification.evaluation.run_guard import (
     require_resume_identity,
 )
 from pose_verification.evaluation.run_telemetry import RunTelemetry
-from pose_verification.geometry.transforms import (
-    CAMERA_POLICY_GRAM,
-    PPF_POLICY_ORIENTED,
-    check_ppf_transform,
-)
+from pose_verification.evaluation.source_inventory import listed_counts, read_listed_proposals
+from pose_verification.geometry.transforms import CAMERA_POLICY_GRAM
 from pose_verification.preprocessing.cohort_cache import pool_cohort
 from pose_verification.preprocessing.coordinator import process_dispatcher, serial_dispatcher
 from pose_verification.preprocessing.storage import (
@@ -93,8 +88,8 @@ def prepare_reserved_features(
 ) -> dict[str, object]:
     """Check the evidence, compare the renderers, then build one reserved signed cache.
 
-    ``expected_counts`` holds the recorded scenes, views, proposals and empty lists of
-    each reserved category. Nothing is written until the evidence, the current files and
+    ``expected_counts`` holds the recorded scenes, views, proposals and empty lists of at
+    least each reserved category. Nothing is written until the evidence, the current files and
     the development run were accepted, and no feature before the comparison passed.
     """
 
@@ -121,7 +116,7 @@ def prepare_reserved_features(
         output_dir.mkdir(parents=True)
         write_json_once(output_dir / PREPARATION_FILE, preparation)
         write_json_once(output_dir / MANIFEST_FILE, manifest)
-    prepared = _prepared_inputs(receipt, output_dir, preparation)
+    prepared = prepared_inputs(receipt, output_dir, preparation)
     _record_invocation(output_dir, workspace, workers, max_new_views, time_budget_seconds)
     inputs = VerifiedInputs(prepared, scope=scope, renderer_identity=selection.identity)
     _require_source_counts(root, plan, inventory, inputs, expected_counts)
@@ -222,7 +217,7 @@ def write_reserved_labels(
         geometry=evidence.geometry.payload if scope == TRANSFER else generated_geometry,
         specification=specification,
         inputs=VerifiedInputs(
-            _prepared_inputs(receipt, features_dir, preparation),
+            prepared_inputs(receipt, features_dir, preparation),
             scope=scope,
             renderer_identity=selection.identity,
         ),
@@ -246,12 +241,12 @@ def label_provenance(
 
 
 def specification_counts(specification: Mapping[str, object]) -> dict[str, dict[str, int]]:
-    """Return the frozen inventory counts of the reserved categories."""
+    """Return the frozen inventory counts of all seven categories."""
 
     categories = specification["data"]["categories"]
     return {
         name: {field: categories[name]["inventory"][field] for field in COUNT_FIELDS}
-        for name in category_plan(TRANSFER).reserved
+        for name in category_plan(TRANSFER).categories
     }
 
 
@@ -288,9 +283,11 @@ def accept_prepared_evidence(
     return record, development
 
 
-def _prepared_inputs(
+def prepared_inputs(
     receipt: InputReceipt, folder: Path, preparation: Mapping[str, object]
 ) -> PreparedInputs:
+    """Name the records under which the verified files may be opened again."""
+
     return PreparedInputs(
         receipt_path=receipt.path,
         receipt_sha256=receipt.sha256,
@@ -377,23 +374,10 @@ def _require_source_counts(
 
     for category in plan.reserved:
         views = [view for view in inventory if view.category == category]
-        sizes = []
-        for view in views:
-            path = inference_paths(root, view, plan=plan)["predictions"]
-            inputs.authorize(root, [path])
-            sizes.append(
-                len(
-                    load_pose_table(
-                        path, checker=lambda matrix: check_ppf_transform(matrix, PPF_POLICY_ORIENTED)
-                    )
-                )
-            )
-        found = {
-            "scenes": len({view.scene for view in views}),
-            "views": len(views),
-            "proposals": sum(sizes),
-            "empty_lists": sizes.count(0),
-        }
+        found = listed_counts(
+            views,
+            [len(read_listed_proposals(root, view, plan=plan, inputs=inputs)) for view in views],
+        )
         if found != dict(expected[category]) or found["scenes"] != len(PILOT_SCENES):
             raise IntegrityError(f"{category} inventory differs from the recorded counts")
 

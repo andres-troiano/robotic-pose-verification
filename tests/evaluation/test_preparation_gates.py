@@ -248,8 +248,11 @@ def test_inventory_must_match_the_specification(case, monkeypatch) -> None:
     for name, field, change in (
         ("gear", "proposals", 1),
         ("gear", "views", 1),
-        # An excluded view hides its proposals, so only a surplus is certain there.
-        ("d_sub_connector", "proposals", -50),
+        ("din_connector", "empty_lists", -1),
+        # Both categories have an excluded view, whose proposals count as listed.
+        ("d_sub_connector", "proposals", 1),
+        ("d_sub_connector", "proposals", -1),
+        ("tube_fitting", "proposals", 1),
     ):
         changed = {**counts, name: {**counts[name], field: counts[name][field] + change}}
         monkeypatch.setattr(preparation_gates, "specification_counts", lambda _s, c=changed: c)

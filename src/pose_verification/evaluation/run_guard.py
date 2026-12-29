@@ -185,6 +185,7 @@ RENDERER_CHECK_CODE = (
     "src/pose_verification/datasets/synthetic_scenes.py",
     "src/pose_verification/evaluation/renderer_parity.py",
     "src/pose_verification/evaluation/renderer_rehearsal.py",
+    "src/pose_verification/evaluation/source_inventory.py",
     "src/pose_verification/protocol/input_verification.py",
     "src/pose_verification/protocol/preparation.py",
     "src/pose_verification/rendering/qualification.py",

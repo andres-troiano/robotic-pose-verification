@@ -29,7 +29,12 @@ from pose_verification.protocol.sealing import (
     planned_units,
     seal_run,
 )
-from pose_verification.protocol.specification import TRANSFER_TARGETS
+from pose_verification.protocol.specification import (
+    DECISION_METHODS,
+    EXPLORATORY_METHOD,
+    PROBABILITY_METHODS,
+    TRANSFER_TARGETS,
+)
 
 from feature_fixtures import recorded_opens
 from seven_category_fixtures import identities
@@ -180,6 +185,28 @@ def test_sealed_decisions_follow_the_frozen_rules(case, genuine) -> None:
     # The generator repeats one pose, so exact ties are really exercised.
     assert ties > 0
     assert any(row["empty"] for row in bundles["din_connector"]["decisions"]["signed/always_forward"])
+
+
+def test_seal_keeps_every_input_of_a_later_evaluation(case, genuine) -> None:
+    """The constant comparator and all decision inputs come back without a fit or a label."""
+
+    with recorded_opens() as opened:
+        bundles = load_sealed_folds(genuine, SPECIFICATION)
+    assert not [path for path in opened if str(case.folder) in path]
+    prepared = case.derive()
+    for fold in transfer_run.folds_from_specification(SPECIFICATION):
+        predictions = bundles[fold.target]["predictions"]
+        assert tuple(predictions["probabilities"]) == tuple(sorted(PROBABILITY_METHODS))
+        assert set(predictions["ranking"]) == {*DECISION_METHODS, EXPLORATORY_METHOD}
+        assert sealing.fold_decisions(SPECIFICATION, predictions) == bundles[fold.target]["decisions"]
+        labels = transfer_run.FoldLabels(case.labels, fold, prepared.cohort, prepared.label_provenance)
+        training = transfer_run.training_set(prepared.cohort, fold, labels)
+        weights = training.weights
+        prevalence = sum(weights[key] for key, value in training.labels.items() if value)
+        eligible = {item.candidate_key for item in prepared.cohort.subset((fold.target,)).eligible_candidates()}
+        constant = {predictions["probabilities"]["constant"][key] for key in eligible}
+        assert len(constant) == 1
+        assert constant.pop() == pytest.approx(prevalence / sum(weights.values()), abs=1e-12)
 
 
 def test_records_and_logs_hold_no_label_or_comparison(genuine) -> None:
@@ -352,6 +379,35 @@ def test_missing_or_edited_gates_block_every_label_and_fit(case, gates, stand_in
     assert not [path for path in opened if str(case.labels) in path]
 
 
+def test_equal_unsupported_gates_do_not_start_the_driver(case, gates, finished, stand_in, tmp_path) -> None:
+    """The launch rule compares two records. The driver never takes the second from a caller."""
+
+    forged = copy.deepcopy(gates)
+    for record in forged.values():
+        record["reserved"] = {"run_dir": "invented"}
+    evidence, prepared = case.common["evidence"], case.derive()
+    launch.require_transfer_launch(
+        specification=SPECIFICATION,
+        lock_sha256=identities()["lock_sha256"],
+        compatibility=evidence.compatibility,
+        expected_compatibility=evidence.expected_compatibility,
+        input_check=evidence.inputs.input_check,
+        additional_scenes=evidence.inputs.additional_scenes,
+        gates=forged,
+        expected_gates=copy.deepcopy(forged),
+        parity=prepared.parity,
+    )
+    run = Path(shutil.copytree(finished, tmp_path / "run"))
+    before = _contents(run)
+    for output, resume in ((tmp_path / "new", False), (run, True)):
+        with recorded_opens() as opened, pytest.raises(ValueError, match="not supported by the prepared"):
+            case.run(output, forged, resume=resume)
+        assert not [path for path in opened if str(case.labels) in path]
+        with pytest.raises(TypeError, match="expected_gates"):
+            case.run(output, forged, resume=resume, expected_gates=copy.deepcopy(forged))
+    assert not stand_in and not (tmp_path / "new").exists() and _contents(run) == before
+
+
 def test_resume_checks_the_evidence_again_before_any_reuse(case, gates, finished, stand_in, tmp_path) -> None:
     run = Path(shutil.copytree(finished, tmp_path / "run"))
     before = _contents(run)
@@ -453,12 +509,43 @@ def test_changed_fitting_labels_stop_a_resume(case, gates, stand_in, tmp_path) -
     assert len(stand_in) == 1 and _json(run / "run_status.json")["status"] == "failed"
 
 
-@pytest.mark.parametrize("field", ["preparation_sha256", "geometry_record_sha256", "lock_sha256"])
-def test_labels_of_other_evidence_are_refused(case, gates, stand_in, tmp_path, field) -> None:
+@pytest.mark.parametrize("resume", [False, True])
+@pytest.mark.parametrize("category, folds_before", [("zigzag", 0), ("chrome_screw", 1)])
+def test_edited_labels_with_their_old_index_stop_the_fold(
+    case, gates, stand_in, tmp_path, category, folds_before, resume
+) -> None:
+    """The fold that needs the file stops before a fit or reuse. An earlier fold never opens it."""
+
     labels = Path(shutil.copytree(case.labels, tmp_path / "labels"))
-    path = labels / "zigzag/index.json"
-    edit_json(path, provenance={**_json(path)["provenance"], field: "0"})
-    with pytest.raises(ValueError, match="labels of zigzag were made from other evidence"):
+    run, path = tmp_path / "run", labels / category / "operational.csv"
+    if resume:
+        case.run(run, gates, labels_dir=labels, max_new_pairs=4)
+    fitted, kept = len(stand_in), _contents(run) if resume else {}
+    index = path.with_name("index.json").read_bytes()
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("True", "False"), encoding="utf-8")
+    assert path.read_text(encoding="utf-8") != text
+    with pytest.raises(ValueError, match=f"label partition file changed: {category}/operational"):
+        case.run(run, gates, labels_dir=labels, resume=resume)
+    assert path.with_name("index.json").read_bytes() == index
+    assert len(stand_in) == max(fitted, 3 * folds_before)
+    after = _contents(run)
+    assert all(after[name] == payload for name, payload in kept.items())
+    assert not list((run / "folds").glob("eye_bolt/*")) and not (run / "SEALED.json").exists()
+
+
+@pytest.mark.parametrize("category", ["tube_fitting", "zigzag", "gear"])
+@pytest.mark.parametrize(
+    "field", ["preparation_sha256", "geometry_record_sha256", "lock_sha256", None]
+)
+def test_labels_of_other_evidence_are_refused(case, gates, stand_in, tmp_path, category, field) -> None:
+    """Development and reserved partitions need the same provenance. ``None`` removes it."""
+
+    labels = Path(shutil.copytree(case.labels, tmp_path / "labels"))
+    path = labels / category / "index.json"
+    provenance = None if field is None else {**_json(path)["provenance"], field: "0"}
+    edit_json(path, provenance=provenance)
+    with pytest.raises(ValueError, match=f"labels of {category} were made from other evidence"):
         case.run(tmp_path / "run", gates, labels_dir=labels)
     assert not stand_in
 

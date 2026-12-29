@@ -42,8 +42,10 @@ from pose_verification.evaluation.reserved_features import (
     SUMMARY_FILE,
     accept_prepared_evidence,
     label_provenance,
+    prepared_inputs,
     specification_counts,
 )
+from pose_verification.evaluation.source_inventory import require_source_inventory
 from pose_verification.geometry.transforms import CAMERA_POLICY_GRAM
 from pose_verification.models.signed_reader import SignedTensorMapping, file_identity
 from pose_verification.models.spatial_cache import _array_sha256
@@ -56,7 +58,11 @@ from pose_verification.preprocessing.storage import (
     write_json_once,
 )
 from pose_verification.protocol.folds import Cohort, folds_from_specification
-from pose_verification.protocol.input_verification import active_version, issued_version
+from pose_verification.protocol.input_verification import (
+    VerifiedInputs,
+    active_version,
+    issued_version,
+)
 from pose_verification.protocol.launch import OUTSTANDING_GATES, parity_problems
 from pose_verification.protocol.preparation import PreparationEvidence
 
@@ -80,7 +86,9 @@ RECONSTRUCTION_CHECKS = (
     "ledgers equal their shards in listed order",
     "counts, flags and eligibility agree for every proposal",
     "reserved renderer parity is complete, exact and recomputed from the ledger",
-    "reserved inventory matches the specification",
+    "every admitted view holds exactly its listed proposals, read again from the verified inputs",
+    "every excluded view has a camera pose that the camera rule refuses",
+    "listed inventory of all seven categories, with excluded views, matches the specification",
 )
 CACHE_CHECKS = (
     "stored maps, ledger counts and tensor hashes agree in both stores",
@@ -143,7 +151,13 @@ def derive_prepared_transfer(
         ),
     )
     parity = _require_parity(features_dir, plan, specification, selection, ledgers[1], evidence)
-    census = _require_census(plan, specification, summary, ledgers)
+    inputs = VerifiedInputs(
+        prepared_inputs(evidence.inputs, features_dir, preparation),
+        scope=scope,
+        renderer_identity=selection.identity,
+    )
+    listed = require_source_inventory(Path(root), plan, ledgers, inputs)
+    census = _require_census(plan, specification, summary, ledgers, listed)
     joined = open_joined_cache(
         reserved=CacheSource(features_dir / CACHE_FOLDER, features_dir / "cohort"),
         development=development_cache(development_dir),
@@ -179,7 +193,11 @@ def derive_prepared_transfer(
             **binding,
             "gate": "isolated_reconstruction",
             "checks": list(RECONSTRUCTION_CHECKS),
-            "observed": {"census": census, "parity_proposals": parity["result"]["n_compared"]},
+            "observed": {
+                "listed": listed,
+                "census": census,
+                "parity_proposals": parity["result"]["n_compared"],
+            },
         },
         "bounded_memory_cache": {
             **binding,
@@ -311,8 +329,13 @@ def _require_census(
     specification: Mapping[str, object],
     summary: Mapping[str, object],
     ledgers: Sequence[PreparedLedger],
+    listed: Mapping[str, Mapping[str, int]],
 ) -> dict[str, dict[str, int]]:
-    """Compare the reserved inventory with the specification, which counts excluded views too."""
+    """Compare the listed inventory with the specification and count the admitted material.
+
+    The specification counts excluded views too, so it is compared with the source lists and
+    not with the ledgers, which hold no proposal of an excluded view.
+    """
 
     reserved = ledgers[1]
     if (
@@ -322,25 +345,16 @@ def _require_census(
         or summary["n_listed_views"] != len(reserved.views) + len(reserved.excluded)
     ):
         raise IntegrityError("feature summary differs from the prepared ledger")
-    census = {
+    # Generated files have their own size, so only transfer has recorded counts.
+    recorded = specification_counts(specification) if plan.scope == TRANSFER else listed
+    for name in plan.categories:
+        if dict(listed[name]) != dict(recorded[name]):
+            raise IntegrityError(f"prepared inventory of {name} differs from the specification")
+    return {
         name: ledger.census(name)
         for ledger, names in zip(ledgers, (DEVELOPMENT_PLAN.categories, plan.reserved), strict=True)
         for name in names
     }
-    # Generated files have their own size, so only transfer has recorded counts.
-    recorded = specification_counts(specification) if plan.scope == TRANSFER else {}
-    for name, expected in recorded.items():
-        found = census[name]
-        exact = found["excluded_views"] == 0
-        if (
-            (found["scenes"], found["listed_views"]) != (expected["scenes"], expected["views"])
-            or any(
-                found[field] > expected[field] or (exact and found[field] != expected[field])
-                for field in ("proposals", "empty_lists")
-            )
-        ):
-            raise IntegrityError(f"prepared inventory of {name} differs from the specification")
-    return census
 
 
 def _require_cache(

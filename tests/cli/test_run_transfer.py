@@ -89,6 +89,25 @@ def test_run_without_gate_records_opens_no_label(case, issued, tmp_path, capsys)
     assert not (tmp_path / "run").exists()
 
 
+def test_invented_gate_records_do_not_start_a_run(case, issued, tmp_path, capsys) -> None:
+    """The command has no option for expected gates. It derives them from the outputs."""
+
+    assert _call(case, "gates", tmp_path / "gates") == 0
+    for path in (tmp_path / "gates").iterdir():
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record["reserved"] = {"run_dir": "invented"}
+        path.write_text(json.dumps(record), encoding="utf-8")
+    inputs = ("--labels-dir", str(case.labels), "--gates-dir", str(tmp_path / "gates"))
+    capsys.readouterr()
+    with recorded_opens() as opened:
+        assert _call(case, "run", tmp_path / "run", *inputs) == 1
+    assert "not supported by the prepared" in capsys.readouterr().err
+    assert not [path for path in opened if str(case.labels) in path]
+    with pytest.raises(SystemExit):
+        _call(case, "run", tmp_path / "run", *inputs, "--expected-gates", str(tmp_path / "gates"))
+    assert not (tmp_path / "run").exists()
+
+
 def test_gate_records_stay_outside_the_inputs(case, issued, capsys) -> None:
     assert _call(case, "gates", case.features / "gates") == 1
     assert "outside the input directories" in capsys.readouterr().err

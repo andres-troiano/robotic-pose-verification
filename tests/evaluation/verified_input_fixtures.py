@@ -86,10 +86,10 @@ def synthetic_evidence(receipt: object) -> PreparationEvidence:
 
 
 def expected_counts() -> dict[str, dict[str, int]]:
-    """Count the generated lists of each reserved category from their definition."""
+    """Count the generated lists of each category from their definition."""
 
     counts = {}
-    for category in PLAN.reserved:
+    for category in PLAN.categories:
         views = [view for view in synthetic_views(PLAN) if view.category == category]
         sizes = [len(_proposals(view)) for view in views]
         counts[category] = {

@@ -26,7 +26,7 @@ uv run python -m pose_verification.cli.reconstruct_features \
   --root data/robi \
   --output-dir artifacts/geometry/isolated_reconstruction/development_compiled \
   --specification src/pose_verification/protocol/transfer_specification.json \
-  --lock artifacts/models/transfer_protocol_v4/lock_manifest.json \
+  --lock artifacts/models/transfer_protocol_v4_successor/lock_manifest.json \
   --historical-cohort artifacts/geometry/development_gram_cohort \
   --historical-cache artifacts/models/development_spatial/cache \
   --library artifacts/geometry/rendering_pilot/build_guarded/triangle_depth.dylib \
@@ -38,6 +38,8 @@ uv run python -m pose_verification.cli.reconstruct_features \
 ```
 
 Repeat it with `--resume` until every listed view has a verified shard or exclusion. Then replace `--time-budget-seconds` and `--reconstruction-only` with `--resume` to assemble and validate.
+
+`--lock` names the local copy of the lock in force, the one whose hash is in `issued_lock.json`. A replaced lock is refused.
 
 Before any scene is read, output is created or library is loaded, the command verifies the issued lock, the build, the host and the operator attestation. A failure stops it. There is no fallback to Python, no rebuild and no way to mix renderers in one directory. `--preflight-dir` accepts only a development preflight measured under the current version. Python development runs of version 3 stay reproducible from the source revision that carries that version.
 
@@ -59,7 +61,7 @@ uv run python -m pose_verification.cli.rehearse_renderer \
   --root artifacts/geometry/renderer_rehearsal/root \
   --output-dir artifacts/geometry/renderer_rehearsal/python \
   --specification src/pose_verification/protocol/transfer_specification.json \
-  --lock artifacts/models/transfer_protocol_v4/lock_manifest.json
+  --lock artifacts/models/transfer_protocol_v4_successor/lock_manifest.json
 ```
 
 The generator leaves `fixture_record.json` in the tree, naming that directory. Synthetic scope reads the record before anything else and refuses a directory without it, a copied tree, or a planned file behind a link. An inventory file or a scope name is not enough. A tree written before this record existed is refused; write a new one. The record prevents mistakes and is not a defence against deliberate forgery.
@@ -91,7 +93,7 @@ One of these tests uses the qualified native build and is skipped unless `POSE_V
 1. Check the preparation evidence described in [the transfer protocol](transfer_protocol.md), without opening a dataset file.
 2. Check that the files of the input receipt are unchanged and that no scene folder was added.
 3. Check a finished development run and bind it to this run. The run must be complete, unbounded and validated, use the same specification, lock and renderer, and have read files with the hashes in the receipt.
-4. Compare the listed scenes, views, proposals and empty lists with the recorded counts.
+4. Read the proposal lists again, check their hashes and compare the listed scenes, views, proposals and empty lists with the recorded counts.
 5. Compare the two renderers on the reserved sample. A failure is final and publishes no feature.
 6. Reconstruct, pool and store one signed cache of the reserved categories.
 
@@ -99,7 +101,7 @@ Tube fitting and Zigzag are not rendered again. `consume_fold_cache` takes the d
 
 Labels are a second call, `write_reserved_labels`. It checks the same evidence again, requires a finished feature run and writes one partition per category. Transfer labels use only the certified geometry record of that evidence.
 
-`pose_verification.cli.prepare_transfer` exposes both steps as `features` and `labels`. It needs a lock that covers the current code and has not run on real data. Neither step starts a fold, reports an outcome or marks a gate complete. `pose_verification.cli.run_transfer` does the last from the finished outputs.
+`pose_verification.cli.prepare_transfer` exposes both steps as `features` and `labels`. It needs an issued lock that covers the current code, and it has not run on real data. Neither step starts a fold, reports an outcome or marks a gate complete. `pose_verification.cli.run_transfer` does the last from the finished outputs.
 
 ```bash
 uv run pytest tests/evaluation/test_reserved_features.py tests/cli/test_transfer_preparation.py

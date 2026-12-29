@@ -12,10 +12,11 @@ from pose_verification.rendering.depth import render_depth
 from pose_verification.rendering.observer import default_renderer_is_python
 
 from feature_fixtures import write_development_fixture
+from issued_lock_location import issued_lock
 
 
 SPEC = "src/pose_verification/protocol/transfer_specification.json"
-LOCK = "artifacts/models/transfer_protocol_v4/lock_manifest.json"
+LOCK = str(issued_lock(Path(".")))
 ISSUED = "src/pose_verification/protocol/issued_lock.json"
 DESIGN = "internal/project_design.md"
 
@@ -82,6 +83,7 @@ def test_locked_identities_match_when_available() -> None:
         design_path=Path(DESIGN),
     )
     assert record["locked_sources_match"] is True
+    assert record["unlisted_sources"] == []
 
 
 def test_default_renderer_stays_python() -> None:
