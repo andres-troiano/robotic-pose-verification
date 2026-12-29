@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import struct
+import sys
 
 import numpy as np
 from PIL import Image
@@ -12,6 +15,7 @@ from PIL import Image
 from pose_verification.geometry.camera import CameraIntrinsics
 from pose_verification.geometry.mesh import TriangleMesh
 from pose_verification.geometry.transforms import object_to_camera
+from pose_verification.evaluation import run_guard
 from pose_verification.rendering.depth import render_depth
 
 INTRINSICS = CameraIntrinsics(
@@ -23,6 +27,43 @@ INTRINSICS = CameraIntrinsics(
     height=32,
     depth_unit_mm=1.0,
 )
+
+
+_RECORDERS: list[list[str]] = []
+_HOOK_INSTALLED = False
+
+
+def _record_open(event: str, arguments: tuple) -> None:
+    if event == "open" and _RECORDERS and isinstance(arguments[0], (str, bytes, os.PathLike)):
+        for paths in _RECORDERS:
+            paths.append(os.fsdecode(arguments[0]))
+
+
+@contextmanager
+def recorded_opens():
+    """Collect every path this process tries to open, including attempts that fail."""
+
+    global _HOOK_INSTALLED
+    if not _HOOK_INSTALLED:
+        sys.addaudithook(_record_open)
+        _HOOK_INSTALLED = True
+    paths: list[str] = []
+    _RECORDERS.append(paths)
+    try:
+        yield paths
+    finally:
+        _RECORDERS.remove(paths)
+
+
+def locked_identity_record(**_paths) -> dict[str, object]:
+    """Stand in for the check of unpublished design and lock files, which a clean clone lacks."""
+
+    return {
+        "design_sha256": run_guard.DESIGN_SHA256,
+        "specification_fingerprint": run_guard.SPEC_FINGERPRINT,
+        "lock_sha256": run_guard.LOCK_SHA256,
+        "depth_sha256": run_guard.DEPTH_SHA256,
+    }
 
 
 def write_scene(
@@ -194,7 +235,11 @@ def write_development_fixture(
             json.dumps({"cam_pose": camera_pose.reshape(-1).tolist()}) + "\n",
             encoding="utf-8",
         )
-        predictions = {} if spec.get("empty") else {"Object_1": pose.reshape(-1).tolist()}
+        poses = [] if spec.get("empty") else spec.get("poses", [pose])
+        predictions = {
+            f"Object_{index}": np.asarray(item).reshape(-1).tolist()
+            for index, item in enumerate(poses, start=1)
+        }
         pred_dir = root / "baseline" / "Ensenso" / folder / "PPF" / f"Scene{scene}"
         pred_dir.mkdir(parents=True, exist_ok=True)
         (pred_dir / f"view_{view}.json").write_text(json.dumps(predictions), encoding="utf-8")
@@ -210,6 +255,24 @@ def write_development_fixture(
         encoding="utf-8",
     )
     return keys
+
+
+def every_scene_views() -> list[dict[str, object]]:
+    """Two views in each development scene, with an exclusion, an empty list and an invalid pose."""
+
+    improper = object_pose()
+    improper[0, 0] = -1.0
+    views: list[dict[str, object]] = [
+        {"category": category, "scene": scene, "view": view}
+        for category in ("tube_fitting", "zigzag")
+        for scene in range(1, 10)
+        for view in (10, 11)
+    ]
+    views[1]["excluded"] = True
+    views[2]["poses"] = [object_pose(), object_pose(z_mm=46.0), object_pose(x_mm=3.0)]
+    views[19]["empty"] = True
+    views[20]["poses"] = [improper, object_pose(z_mm=34.0), object_pose()]
+    return views
 
 
 def write_stl(path: Path, mesh: TriangleMesh) -> None:

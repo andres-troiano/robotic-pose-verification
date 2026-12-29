@@ -28,15 +28,27 @@ from pose_verification.datasets.robi_inventory import (
 from pose_verification.evaluation.cache_consume import consume_development_cache
 from pose_verification.evaluation.development import read_csv
 from pose_verification.evaluation.feature_store import assemble_feature_cohort
-from pose_verification.evaluation.label_store import compare_label_rows, write_label_store
+from pose_verification.evaluation.label_store import (
+    compare_label_rows,
+    read_label_rows,
+    require_partitioned_labels,
+    write_label_store,
+)
 from pose_verification.evaluation.reconcile_features import (
     category_counts,
     compare_feature_ledger,
     compare_native_maps,
     compare_signed_caches,
+    key_coverage,
     reconcile_census,
 )
 from pose_verification.evaluation.reconstruction_schedule import reconstruct_views
+from pose_verification.evaluation.run_accounting import (
+    carry_recorded_work,
+    load_receipts,
+    pooling_work,
+    reconstruction_work,
+)
 from pose_verification.evaluation.run_guard import (
     IdentityError,
     check_disk_space,
@@ -51,11 +63,11 @@ from pose_verification.evaluation.run_telemetry import RunTelemetry
 from pose_verification.geometry.camera import load_camera_yaml
 from pose_verification.geometry.mesh import load_stl_mm
 from pose_verification.geometry.transforms import CAMERA_POLICY_GRAM
-from pose_verification.preprocessing.bundle import build_bundle
+from pose_verification.preprocessing.bundle import build_bundle, load_bundle
 from pose_verification.preprocessing.coordinator import execute_plan, process_dispatcher, serial_dispatcher
 from pose_verification.preprocessing.plan import build_plan
 from pose_verification.preprocessing.reader import assemble_signed_cache
-from pose_verification.preprocessing.storage import write_json_once
+from pose_verification.preprocessing.storage import IntegrityError, fingerprint, write_json_once
 from pose_verification.rendering.observer import default_renderer_is_python
 
 SMOKE_EDGE_VIEWS = (
@@ -231,6 +243,7 @@ def _run(args: argparse.Namespace) -> int:
     if args.resume:
         stored = json.loads(manifest_path.read_text(encoding="utf-8"))
         require_resume_identity(stored, manifest)
+        require_partitioned_labels(output_dir / "labels")
     else:
         output_dir.mkdir(parents=True, exist_ok=True)
         write_json_once(manifest_path, manifest)
@@ -295,7 +308,9 @@ def _run(args: argparse.Namespace) -> int:
         STOP_REQUEST["reason"] = None
     reconstruct_s = time.perf_counter() - reconstruct_started
     receipts = schedule["receipts"]
-    _write_json(output_dir / "reconstruction_receipts.json", receipts)
+    receipts_path = output_dir / "reconstruction_receipts.json"
+    recorded = carry_recorded_work(receipts, load_receipts(receipts_path))
+    _write_json(receipts_path, recorded)
     telemetry.sample(
         event="reconstruction_stop",
         extra={
@@ -369,6 +384,7 @@ def _run(args: argparse.Namespace) -> int:
         shards_dir=shards_dir,
         meshes=meshes,
         receipts=receipts,
+        recorded=recorded,
         workspace=workspace,
         library_path=library_path,
         candidate=candidate,
@@ -398,6 +414,7 @@ def _assemble_and_maybe_validate(
     shards_dir: Path,
     meshes,
     receipts,
+    recorded,
     workspace: Path,
     library_path,
     candidate,
@@ -410,7 +427,10 @@ def _assemble_and_maybe_validate(
     telemetry.stage = "assembly"
     cohort_dir = output_dir / "cohort"
     assemble_started = time.perf_counter()
-    if not (cohort_dir / "cohort_manifest.json").is_file():
+    reused_stages = []
+    if (cohort_dir / "cohort_manifest.json").is_file():
+        reused_stages.append("cohort_assembly_s")
+    else:
         assemble_feature_cohort(
             output_dir=cohort_dir,
             shards_dir=shards_dir,
@@ -440,7 +460,9 @@ def _assemble_and_maybe_validate(
     bundle_dir = output_dir / "bundle"
     plan_path = output_dir / "preprocess_plan.json"
     prep_started = time.perf_counter()
-    if not (bundle_dir / "bundle.json").is_file():
+    if (bundle_dir / "bundle.json").is_file():
+        reused_stages.append("bundle_s")
+    else:
         build_bundle(
             cohort_dir,
             bundle_dir,
@@ -449,9 +471,10 @@ def _assemble_and_maybe_validate(
             views_per_scene=None,
         )
     bundle_s = time.perf_counter() - prep_started
-    from pose_verification.preprocessing.bundle import load_bundle
-
     bundle = load_bundle(bundle_dir)
+    cohort = json.loads((cohort_dir / "cohort_manifest.json").read_text(encoding="utf-8"))
+    if bundle["cohort_fingerprint"] != cohort["fingerprint"]:
+        raise IntegrityError("stored evidence bundle belongs to another cohort")
     n_admitted = sum(1 for entry in bundle["ledger"] if entry["selected"])
     n_tasks = max(1, min(128, n_admitted))
     if not plan_path.is_file():
@@ -466,33 +489,40 @@ def _assemble_and_maybe_validate(
         preprocess_plan = json.loads(plan_path.read_text(encoding="utf-8"))
 
     run_dir = output_dir / "preprocess_run"
+    cache_dir = output_dir / "signed_cache"
+    if cache_dir.exists() and not run_dir.exists():
+        raise IntegrityError("signed cache exists without the preprocessing run that produced it")
     pool_started = time.perf_counter()
     dispatcher = (
         serial_dispatcher(bundle_dir, run_dir)
         if args.workers == 1
         else process_dispatcher(bundle_dir, run_dir, args.workers)
     )
-    execute_plan(
+    # The child run resumes only if it was started, whatever the parent command says. The
+    # coordinator refuses a directory without its stored plan, so nothing partial is overwritten.
+    pooling = execute_plan(
         bundle_dir,
         run_dir,
         preprocess_plan,
         dispatcher,
-        resume=args.resume or (run_dir / "plan.json").is_file(),
+        resume=run_dir.exists(),
     )
     pooling_s = time.perf_counter() - pool_started
 
-    cache_dir = output_dir / "signed_cache"
     cache_started = time.perf_counter()
-    if not (cache_dir / "index.json").is_file():
+    if (cache_dir / "index.json").is_file():
+        reused_stages.append("cache_writing_s")
+        _require_cache_content(cache_dir, pooling["content_fingerprint"])
+    else:
         assemble_signed_cache(run_dir, cache_dir)
     cache_s = time.perf_counter() - cache_started
 
     labels_dir = output_dir / "labels"
     label_started = time.perf_counter()
-    if not (labels_dir / "labels.csv").is_file():
-        admitted = json.loads((cohort_dir / "cohort_manifest.json").read_text(encoding="utf-8"))[
-            "admitted_view_keys"
-        ]
+    if labels_dir.exists():
+        reused_stages.append("label_generation_s")
+    else:
+        admitted = cohort["admitted_view_keys"]
         write_label_store(
             root=args.root,
             inventory=inventory,
@@ -528,30 +558,51 @@ def _assemble_and_maybe_validate(
         historical_cache=args.historical_cache,
         candidate_enabled=library_path is not None,
     )
+    validation["consumption_matched"] = all(
+        item["order_preserved"] and item["unsigned_ok"] for item in directions
+    )
+    validation["matched"] = validation["matched"] and validation["consumption_matched"]
     validation_s = time.perf_counter() - validation_started
     _write_json(output_dir / "validation.json", validation)
 
     usage = resource.getrusage(resource.RUSAGE_SELF)
     peak = int(usage.ru_maxrss if sys.platform == "darwin" else usage.ru_maxrss * 1024)
-    resources = {
-        "setup_and_identity_s": reconstruct_started - started,
-        "reference_rendering_s": sum(item.get("render_s", 0.0) for item in receipts),
-        "candidate_rendering_s": sum(item.get("candidate_s", 0.0) for item in receipts),
-        "reconstruction_wall_s": reconstruct_s,
+    stage_times = {
         "cohort_assembly_s": assemble_s,
         "bundle_s": bundle_s,
-        "pooling_s": pooling_s,
         "cache_writing_s": cache_s,
         "label_generation_s": label_s,
-        "consumption_s": consume_s,
-        "validation_s": validation_s,
-        "overall_wall_s": time.perf_counter() - started,
-        "peak_rss_bytes": peak,
-        "peak_rss_scope": "coordinator process lifetime maximum",
-        "workers": args.workers,
-        "bytes_written": _bytes_written(output_dir),
-        "reused_views": sum(1 for item in receipts if item.get("reused")),
-        "retries": 0,
+    }
+    reconstruction = reconstruction_work(recorded, output_dir / "telemetry.jsonl")
+    resources = {
+        "invocation": {
+            "scope": "this command only; a stage reused from an earlier command is null",
+            "setup_and_identity_s": reconstruct_started - started,
+            "reconstruction_wall_s": reconstruct_s,
+            "new_views": sum(1 for item in receipts if not item.get("reused")),
+            "reused_views": sum(1 for item in receipts if item.get("reused")),
+            "reference_processing_s": sum(item.get("render_s", 0.0) for item in receipts),
+            "comparison_s": sum(item.get("candidate_s", 0.0) for item in receipts),
+            "pooling_s": pooling_s,
+            "pooling_tasks_run": len(pooling["dispatched"]),
+            "pooling_tasks_reused": len(pooling["reused"]),
+            **{name: None if name in reused_stages else value for name, value in stage_times.items()},
+            "consumption_s": consume_s,
+            "validation_s": validation_s,
+            "overall_wall_s": time.perf_counter() - started,
+            "peak_rss_bytes": peak,
+            "peak_rss_scope": "coordinator process lifetime maximum",
+            "workers": args.workers,
+        },
+        "recorded_run": {
+            "scope": "all commands on this directory; a lower bound where complete is false",
+            "reconstruction": reconstruction,
+            "pooling": pooling_work(run_dir, len(preprocess_plan["tasks"])),
+        },
+        "unavailable_run_totals": (
+            [] if reconstruction["invocations_started"] == 1 else ["overall_wall_s", *stage_times]
+        ),
+        "output_dir_bytes": _bytes_written(output_dir),
     }
     _write_json(output_dir / "resources.json", resources)
     summary = {
@@ -560,13 +611,20 @@ def _assemble_and_maybe_validate(
         "resources": resources,
         "gates_marked_complete": False,
         "authorizes_outer_run": False,
-        "status": "complete",
+        "status": "complete" if validation["matched"] else "failed",
     }
     _write_json(output_dir / "summary.json", summary)
     print(json.dumps(summary, indent=2), flush=True)
     telemetry.stage = "complete"
     telemetry.sample(event="complete")
     return {"ok": bool(validation.get("matched")), "matched": validation.get("matched")}
+
+
+def _require_cache_content(cache_dir: Path, content_fingerprint: str) -> None:
+    index = json.loads((cache_dir / "index.json").read_text(encoding="utf-8"))
+    content = [[key, index["identities"][key]["tensor_sha256"]] for key in index["keys"]]
+    if fingerprint(content) != content_fingerprint:
+        raise IntegrityError("signed cache differs from the validated preprocessing run")
 
 
 def _smoke_keys(inventory) -> list[str]:
@@ -604,7 +662,6 @@ def _validate(
     cohort_dir = output_dir / "cohort"
     manifest = json.loads((cohort_dir / "cohort_manifest.json").read_text(encoding="utf-8"))
     rows = read_csv(cohort_dir / "candidates.csv")
-    listed = len(inventory)
     admitted = int(manifest["n_admitted_views"])
     excluded = int(manifest["n_excluded_views"])
     empty_lists = len(manifest.get("empty_view_keys") or [])
@@ -615,7 +672,7 @@ def _validate(
     invalid = sum(1 for row in rows if row.get("valid_transform") != "True")
     valid = sum(1 for row in rows if row.get("valid_transform") == "True")
     census = reconcile_census(
-        listed_views=listed,
+        inventory=inventory,
         admitted_views=admitted,
         excluded_views=excluded,
         empty_lists=empty_lists,
@@ -631,20 +688,28 @@ def _validate(
         "n_candidate_mismatch": sum(int(item.get("n_mismatch") or 0) for item in receipts),
         "candidate_enabled": candidate_enabled,
     }
-    matched = bool(census["matched"]) and payload["n_candidate_mismatch"] == 0
+    labels = read_label_rows(output_dir / "labels")
+    payload["label_keys"] = key_coverage(
+        [row["candidate_key"] for row in labels], [row["candidate_key"] for row in rows]
+    )
+    matched = (
+        bool(census["matched"])
+        and payload["n_candidate_mismatch"] == 0
+        and payload["n_compared_candidate"] == (valid if candidate_enabled else 0)
+        and payload["label_keys"]["exact"]
+    )
     if historical_cohort is not None:
         historical_rows = read_csv(historical_cohort / "candidates.csv")
         ledger = compare_feature_ledger(rows, historical_rows)
         payload["historical_ledger"] = ledger
-        matched = matched and ledger["n_mismatches"] == 0 and ledger["n_missing"] == 0 and ledger["n_extra"] == 0
-        labels = read_csv(output_dir / "labels" / "labels.csv")
+        matched = matched and ledger["exact"]
         historical_labels = read_csv(historical_cohort / "references.csv")
         label_cmp = compare_label_rows(labels, historical_labels)
         payload["historical_labels"] = {
             key: value for key, value in label_cmp.items() if key != "mismatches"
         }
         payload["historical_label_mismatches"] = label_cmp["mismatches"]
-        matched = matched and label_cmp["n_mismatches"] == 0
+        matched = matched and label_cmp["exact"]
         sources = json.loads((cohort_dir / "view_sources.json").read_text(encoding="utf-8"))
         hist_sources = json.loads((historical_cohort / "view_sources.json").read_text(encoding="utf-8"))
         native = compare_native_maps(fresh_sources=sources, historical_sources=hist_sources)
@@ -680,6 +745,7 @@ def _code_hashes(workspace: Path) -> dict[str, str]:
         "src/pose_verification/evaluation/feature_worker.py",
         "src/pose_verification/evaluation/label_store.py",
         "src/pose_verification/evaluation/cache_consume.py",
+        "src/pose_verification/evaluation/run_accounting.py",
         "src/pose_verification/evaluation/run_guard.py",
         "src/pose_verification/evaluation/reconcile_features.py",
         "src/pose_verification/evaluation/observer_evidence.py",
@@ -746,7 +812,9 @@ def _bytes_written(path: Path) -> int:
 
 
 def _write_json(path: Path, payload: object) -> None:
-    path.write_text(json.dumps(payload, indent=2, default=str) + "\n", encoding="utf-8")
+    partial = path.with_name(path.name + ".part")
+    partial.write_text(json.dumps(payload, indent=2, default=str) + "\n", encoding="utf-8")
+    partial.replace(path)
 
 
 def _log(path: Path, message: str) -> None:

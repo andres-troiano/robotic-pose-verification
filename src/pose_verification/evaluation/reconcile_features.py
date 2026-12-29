@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections import Counter
+from collections.abc import Collection, Mapping, Sequence
 import json
 from pathlib import Path
 
 import numpy as np
 
-from pose_verification.evaluation.development import read_csv
+from pose_verification.datasets.robi_inventory import ViewSpec, development_view_inventory
 from pose_verification.evaluation.support import AGREEMENT_BAND_MM
 from pose_verification.models.spatial_cache import cache_paths
 from pose_verification.models.spatial_maps import native_channel_fractions, signed_channels_from_maps
@@ -26,6 +27,17 @@ COUNT_FIELDS = (
     "missing",
     "eligible",
 )
+DEVELOPMENT_CENSUS = {
+    "scenes": 18,
+    "listed_views": 1392,
+    "admitted_views": 1387,
+    "excluded_views": 5,
+    "empty_lists": 2,
+    "source_entries": 27677,
+    "admitted_entries": 27582,
+    "invalid_admitted": 2,
+    "valid_keys": 27580,
+}
 UNAVAILABLE_HISTORICAL_FIELDS = (
     "fitting_eligible",
     "rank",
@@ -33,9 +45,35 @@ UNAVAILABLE_HISTORICAL_FIELDS = (
 )
 
 
+def key_coverage(actual: Sequence[str], expected: Sequence[str]) -> dict[str, object]:
+    """Require one-to-one keys in the expected order. Duplicates on either side fail."""
+
+    actual, expected = list(actual), list(expected)
+    present, wanted = Counter(actual), Counter(expected)
+    missing = [key for key in wanted if key not in present]
+    extra = [key for key in present if key not in wanted]
+    duplicate_actual = [key for key, count in present.items() if count > 1]
+    duplicate_expected = [key for key, count in wanted.items() if count > 1]
+    order_match = actual == expected
+    return {
+        "n_actual": len(actual),
+        "n_expected": len(expected),
+        "n_missing": len(missing),
+        "n_extra": len(extra),
+        "n_duplicate_actual": len(duplicate_actual),
+        "n_duplicate_expected": len(duplicate_expected),
+        "missing": missing[:20],
+        "extra": extra[:20],
+        "duplicate_actual": duplicate_actual[:20],
+        "duplicate_expected": duplicate_expected[:20],
+        "order_match": order_match,
+        "exact": order_match and not duplicate_actual,
+    }
+
+
 def reconcile_census(
     *,
-    listed_views: int,
+    inventory: Sequence[ViewSpec],
     admitted_views: int,
     excluded_views: int,
     empty_lists: int,
@@ -43,11 +81,17 @@ def reconcile_census(
     admitted_entries: int,
     invalid_admitted: int,
     valid_keys: int,
-    expected: Mapping[str, int] | None = None,
+    expected: Mapping[str, int] = DEVELOPMENT_CENSUS,
+    expected_scenes: Collection[tuple[str, int]] | None = None,
 ) -> dict[str, object]:
+    """Compare counts and scene identities from the listed inventory with an independent plan."""
+
+    if expected_scenes is None:
+        expected_scenes = {(view.category, view.scene) for view in development_view_inventory()}
+    scenes = {(view.category, view.scene) for view in inventory}
     observed = {
-        "scenes": 18,
-        "listed_views": listed_views,
+        "scenes": len(scenes),
+        "listed_views": len(inventory),
         "admitted_views": admitted_views,
         "excluded_views": excluded_views,
         "empty_lists": empty_lists,
@@ -56,35 +100,35 @@ def reconcile_census(
         "invalid_admitted": invalid_admitted,
         "valid_keys": valid_keys,
     }
-    wanted = expected or {
-        "scenes": 18,
-        "listed_views": 1392,
-        "admitted_views": 1387,
-        "excluded_views": 5,
-        "empty_lists": 2,
-        "source_entries": 27677,
-        "admitted_entries": 27582,
-        "invalid_admitted": 2,
-        "valid_keys": 27580,
-    }
     mismatches = [
-        {"field": field, "observed": observed[field], "expected": wanted[field]}
-        for field in wanted
-        if observed.get(field) != wanted[field]
+        {"field": field, "observed": value, "expected": expected.get(field)}
+        for field, value in observed.items()
+        if value != expected.get(field)
     ]
-    return {"observed": observed, "expected": wanted, "mismatches": mismatches, "matched": not mismatches}
+    missing_scenes = sorted(set(expected_scenes) - scenes)
+    unexpected_scenes = sorted(scenes - set(expected_scenes))
+    return {
+        "observed": observed,
+        "expected": dict(expected),
+        "mismatches": mismatches,
+        "missing_scenes": missing_scenes,
+        "unexpected_scenes": unexpected_scenes,
+        "matched": not (mismatches or missing_scenes or unexpected_scenes),
+    }
 
 
 def compare_feature_ledger(
     fresh_rows: Sequence[Mapping[str, str]],
     historical_rows: Sequence[Mapping[str, str]],
 ) -> dict[str, object]:
+    keys = key_coverage(
+        [row["candidate_key"] for row in fresh_rows],
+        [row["candidate_key"] for row in historical_rows],
+    )
     historical = {row["candidate_key"]: row for row in historical_rows}
-    fresh = {row["candidate_key"]: row for row in fresh_rows}
-    missing = [key for key in historical if key not in fresh]
-    extra = [key for key in fresh if key not in historical]
     mismatches = []
-    for key, row in fresh.items():
+    for row in fresh_rows:
+        key = row["candidate_key"]
         previous = historical.get(key)
         if previous is None:
             continue
@@ -118,15 +162,11 @@ def compare_feature_ledger(
                         }
                     )
     return {
-        "n_fresh": len(fresh),
-        "n_historical": len(historical),
-        "missing": missing[:20],
-        "extra": extra[:20],
-        "n_missing": len(missing),
-        "n_extra": len(extra),
+        "keys": keys,
         "n_mismatches": len(mismatches),
         "mismatches": mismatches[:50],
         "unavailable_historical_fields": list(UNAVAILABLE_HISTORICAL_FIELDS),
+        "exact": keys["exact"] and not mismatches,
     }
 
 
@@ -137,9 +177,7 @@ def compare_signed_caches(fresh_dir: Path, historical_dir: Path) -> dict[str, ob
     hist_index = json.loads(hist_paths["index"].read_text(encoding="utf-8"))
     fresh_keys = list(fresh_index["keys"])
     hist_keys = list(hist_index["keys"])
-    missing = [key for key in hist_keys if key not in set(fresh_keys)]
-    extra = [key for key in fresh_keys if key not in set(hist_keys)]
-    order_match = fresh_keys == hist_keys
+    keys = key_coverage(fresh_keys, hist_keys)
     mismatches = []
     max_abs = 0.0
     if fresh_index.get("schema") != CACHE_SCHEMA or hist_index.get("schema") != CACHE_SCHEMA:
@@ -166,15 +204,11 @@ def compare_signed_caches(fresh_dir: Path, historical_dir: Path) -> dict[str, ob
                 {"candidate_key": key, "reason": "values", "max_abs": delta}
             )
     return {
-        "n_fresh": len(fresh_keys),
-        "n_historical": len(hist_keys),
-        "n_missing": len(missing),
-        "n_extra": len(extra),
-        "order_match": order_match,
+        "keys": keys,
         "n_mismatches": len(mismatches),
         "mismatches": mismatches[:20],
         "max_abs": max_abs,
-        "exact": not missing and not extra and order_match and not mismatches,
+        "exact": keys["exact"] and not mismatches,
     }
 
 
@@ -186,6 +220,7 @@ def compare_native_maps(
     mismatches = []
     compared = 0
     unavailable = []
+    unexpected = [key for key in fresh_sources if key not in historical_sources]
     for view_key, record in historical_sources.items():
         hist_shard = Path(str(record["shard"]))
         fresh_record = fresh_sources.get(view_key)
@@ -193,8 +228,16 @@ def compare_native_maps(
             unavailable.append(view_key)
             continue
         fresh_shard = Path(str(fresh_record["shard"]))
-        hist_maps = {item.candidate_key: item for item in read_view_cache(hist_shard / "evidence.npz")}
-        fresh_maps = {item.candidate_key: item for item in read_view_cache(fresh_shard / "evidence.npz")}
+        hist_items = read_view_cache(hist_shard / "evidence.npz")
+        fresh_items = read_view_cache(fresh_shard / "evidence.npz")
+        keys = key_coverage(
+            [item.candidate_key for item in fresh_items],
+            [item.candidate_key for item in hist_items],
+        )
+        if not keys["exact"]:
+            mismatches.append({"view_key": view_key, "reason": "keys"})
+        hist_maps = {item.candidate_key: item for item in hist_items}
+        fresh_maps = {item.candidate_key: item for item in fresh_items}
         for key, hist_item in hist_maps.items():
             compared += 1
             fresh_item = fresh_maps.get(key)
@@ -219,8 +262,9 @@ def compare_native_maps(
         "n_mismatches": len(mismatches),
         "mismatches": mismatches[:20],
         "unavailable_views": unavailable[:20],
+        "unexpected_views": unexpected[:20],
         "agreement_band_mm": AGREEMENT_BAND_MM,
-        "exact": not mismatches and not unavailable,
+        "exact": not (mismatches or unavailable or unexpected),
     }
 
 

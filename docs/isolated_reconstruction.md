@@ -14,13 +14,17 @@ A full uninterrupted command remains available, but development reconstruction s
 
 Resume requires matching scientific implementation hashes, candidate implementation and binary identity, and input/configuration identity. Worker count, progress frequency and scheduling limits may change between invocations. Observer reuse verifies evidence contents and provenance, not merely the presence of a JSON file.
 
+Pooling is a separate run inside the output directory and has its own resume decision. When `preprocess_run/` does not exist, pooling starts fresh even if reconstruction was resumed. When it exists, its stored plan must equal the requested plan and its completed tasks are validated and reused. A directory without a stored plan, a changed plan, a corrupted task or a signed cache without its preprocessing run is refused and left in place. A label store left in `labels.staging/` by a killed process is also refused until it is inspected and moved.
+
 The interrupted 4-worker development attempt left 39 Tube fitting shards under `artifacts/geometry/isolated_reconstruction/development/`. Those artifacts are preserved. They cannot be resumed by the current implementation because the stored manifest lacks the new identity groups and the observer files lack provenance. Do not rewrite those manifests or observer records. Recompute into a new output directory.
+
+The completed run under `artifacts/geometry/isolated_reconstruction/development_controlled/` is also preserved evidence. It stores both categories in one label file, so the current command refuses to assemble it again. The commands below use a new directory.
 
 ```bash
 uv run python -m pose_verification.cli.reconstruct_features \
   --scope development \
   --root data/robi \
-  --output-dir artifacts/geometry/isolated_reconstruction/development_controlled \
+  --output-dir artifacts/geometry/isolated_reconstruction/development_new \
   --specification src/pose_verification/protocol/transfer_specification.json \
   --lock artifacts/models/transfer_protocol_v3/lock_manifest.json \
   --preflight-dir artifacts/geometry/development_preflight_checked \
@@ -39,7 +43,7 @@ Subsequent incremental runs reuse the same output directory:
 uv run python -m pose_verification.cli.reconstruct_features \
   --scope development \
   --root data/robi \
-  --output-dir artifacts/geometry/isolated_reconstruction/development_controlled \
+  --output-dir artifacts/geometry/isolated_reconstruction/development_new \
   --specification src/pose_verification/protocol/transfer_specification.json \
   --lock artifacts/models/transfer_protocol_v3/lock_manifest.json \
   --preflight-dir artifacts/geometry/development_preflight_checked \
@@ -59,7 +63,7 @@ After every listed view has a verified shard or exclusion, assemble and validate
 uv run python -m pose_verification.cli.reconstruct_features \
   --scope development \
   --root data/robi \
-  --output-dir artifacts/geometry/isolated_reconstruction/development_controlled \
+  --output-dir artifacts/geometry/isolated_reconstruction/development_new \
   --specification src/pose_verification/protocol/transfer_specification.json \
   --lock artifacts/models/transfer_protocol_v3/lock_manifest.json \
   --preflight-dir artifacts/geometry/development_preflight_checked \
@@ -72,5 +76,17 @@ uv run python -m pose_verification.cli.reconstruct_features \
 ```
 
 Pass `--smoke-only` for deterministic coverage of both development categories. Pass `--skip-candidate` to reconstruct the Python reference without the observer.
+
+## Labels
+
+Labels are written after reconstruction as `labels/<category>/operational.csv`, `diagnostic.csv` and `index.json`. Operational rows have a valid transform. `diagnostic_label` marks an invalid proposal whose distance is descriptive only; those rows stay in the diagnostic file and are never fitting or scoring labels.
+
+A fitting consumer names its allowed categories and the exact keys it needs. The request is checked before file access, and only the operational files of the needed categories are opened. A missing label is an error. There is no fallback to a shared file. This interface covers the two development categories; its integration with transfer folds remains pending.
+
+## Validation and run records
+
+Validation requires labels, ledgers, native evidence and tensors to have one-to-one keys in canonical order. The census counts scenes by category and scene number from the listed inventory and compares them with the planned development scenes. The inventory reads the planned scene folders only, so an additional folder in the dataset is neither processed nor reported. A failed validation is recorded as `failed` and the command exits with a nonzero status.
+
+`resources.json` separates `invocation`, the time spent by the latest command, from `recorded_run`, the work recorded across invocations. A stage reused by the latest command has a null invocation time. Repeated and incomplete pooling attempts are counted from the stored attempts. Totals that cannot be recovered are named in `unavailable_run_totals`, and `complete` is false when a view or invocation left no timing.
 
 Each invocation writes `progress.log`, `telemetry.jsonl`, `telemetry_latest.json` and `run_status.json`. Telemetry distinguishes coordinator lifetime peaks, instantaneous samples and aggregate worker peaks. Category rates use newly processed views only.

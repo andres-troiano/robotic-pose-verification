@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 import pytest
 
 from pose_verification.datasets.inference_view import (
@@ -11,6 +12,9 @@ from pose_verification.datasets.inference_view import (
     require_development_category,
     require_development_scope,
 )
+from pose_verification.datasets.robi_inventory import parse_view_key, shard_dir
+from pose_verification.evaluation.development import read_csv
+from pose_verification.evaluation.evidence_cache import read_view_cache, restore_native_maps
 from pose_verification.evaluation.feature_store import (
     FAULT_PARTIAL,
     FAULT_UNACKNOWLEDGED,
@@ -19,6 +23,7 @@ from pose_verification.evaluation.feature_store import (
     shard_is_complete,
     write_feature_shard,
 )
+from pose_verification.evaluation.feature_worker import init_worker, process_view, view_task
 from pose_verification.evaluation.isolated_features import (
     iter_view_candidates,
     reconstruct_view_features,
@@ -27,7 +32,18 @@ from pose_verification.evaluation.label_store import label_view, load_strict_ann
 from pose_verification.evaluation.run_guard import require_matching_manifest
 from pose_verification.geometry.symmetry import AxisLine, axial_sample_count, max_axis_radius_mm
 from pose_verification.evaluation.axial_labels import discrete_axial_symmetries, label_axial_candidate
-from feature_fixtures import INTRINSICS, object_pose, write_scene
+from pose_verification.models.spatial_maps import (
+    native_channel_fractions,
+    pooled_signed_tensor,
+    signed_channels_from_maps,
+)
+from feature_fixtures import (
+    INTRINSICS,
+    object_pose,
+    recorded_opens,
+    write_development_fixture,
+    write_scene,
+)
 
 
 def _load(scene: dict[str, Path], category: str = "tube_fitting"):
@@ -77,6 +93,85 @@ def test_visibility_and_placement_changes_leave_features_unchanged(tmp_path: Pat
     assert left.support == right.support
     assert left.silhouette_pixels == right.silhouette_pixels
     assert left.fitting_eligible == right.fitting_eligible
+
+
+def _scientific_payload(root: Path, shards: Path, keys: list[str]) -> tuple[dict, dict]:
+    """Decode every stored feature by candidate key, apart from input provenance."""
+
+    init_worker({}, None, None, None)
+    payload, provenance = {}, {}
+    for view_key in keys:
+        view = parse_view_key(view_key)
+        process_view(view_task(root=root, shards_dir=shards, view=view, resume=False))
+        shard = shard_dir(shards, view)
+        provenance[view_key] = json.loads((shard / "COMPLETE.json").read_text(encoding="utf-8"))["inputs"]
+        ledger = {row["candidate_key"]: row for row in read_csv(shard / "candidates.csv")}
+        for item in read_view_cache(shard / "evidence.npz"):
+            record = {
+                "ledger": ledger[item.candidate_key],
+                "status": item.status,
+                "native_shape": (item.native_height, item.native_width),
+                "origin": (item.origin_row, item.origin_col),
+            }
+            if item.crop is not None and item.status == "scored":
+                native = restore_native_maps(item)
+                signed = pooled_signed_tensor(native)
+                assert signed.dtype == np.float32 and signed.shape == (4, 64, 64)
+                record["crop"] = (item.crop.shape, item.crop.dtype.str, item.crop.tobytes())
+                record["native"] = {
+                    name: (values.shape, values.dtype.str, values.tobytes())
+                    for name, values in native.items()
+                }
+                record["fractions"] = native_channel_fractions(signed_channels_from_maps(native))
+                record["signed"] = signed.tobytes()
+            payload[item.candidate_key] = record
+    return payload, provenance
+
+
+def test_complete_features_ignore_placements_visibility_and_missing_annotations(tmp_path: Path) -> None:
+    improper = object_pose()
+    improper[0, 0] = -1.0
+    poses = [
+        object_pose(),
+        object_pose(z_mm=46.0),
+        object_pose(z_mm=34.0),
+        object_pose(x_mm=3.0),
+        object_pose(x_mm=80.0),
+        improper,
+        object_pose(),
+    ]
+    views = [
+        {"category": category, "scene": 1, "view": 10, "poses": poses}
+        for category in ("tube_fitting", "zigzag")
+    ]
+    roots = {name: tmp_path / name for name in ("base", "edited", "unlabelled", "other_depth")}
+    for root in roots.values():
+        keys = write_development_fixture(root, views)
+    for path in roots["edited"].rglob("GT_world2obj.json"):
+        path.write_text(json.dumps({"Object_1": object_pose(z_mm=80.0).reshape(-1).tolist()}))
+    for path in roots["edited"].rglob("DEPTH_view_10.json"):
+        path.write_text(path.read_text() + json.dumps({"Object_1": 0.1}) + "\n")
+    for path in roots["unlabelled"].rglob("GT_world2obj.json"):
+        path.unlink()
+    for path in roots["other_depth"].rglob("DEPTH_view_10.png"):
+        Image.fromarray(np.where(np.asarray(Image.open(path)) > 0, 44, 0).astype(np.uint16)).save(path)
+
+    with recorded_opens() as opened:
+        results = {
+            name: _scientific_payload(root, tmp_path / f"{name}_shards", keys)
+            for name, root in roots.items()
+        }
+    base, base_inputs = results["base"]
+    assert len(base) == 2 * len(poses)
+    ledgers = [record["ledger"] for record in base.values()]
+    for name in ("agreement", "nearer", "farther", "missing"):
+        assert any(int(row[name] or 0) > 0 for row in ledgers)
+    assert {record["status"] for record in base.values()} == {"scored", "off_image", "invalid_transform"}
+    assert results["edited"][0] == base
+    assert results["unlabelled"][0] == base
+    assert results["other_depth"][0] != base
+    assert all(results["edited"][1][key]["depth_meta"] != base_inputs[key]["depth_meta"] for key in keys)
+    assert not [path for path in opened if "GT_world2obj" in path or "label" in Path(path).name]
 
 
 def test_off_image_is_distinct_from_zero_measured_returns(tmp_path: Path) -> None:

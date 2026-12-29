@@ -1,20 +1,34 @@
-"""Development geometry labels stored apart from feature reconstruction."""
+"""Development geometry labels stored apart from feature reconstruction.
+
+Each category has its own folder with operational rows for valid proposals and a
+separate file of diagnostic rows for invalid ones. A fitting consumer opens only
+the folders of the categories it may use.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import csv
+import hashlib
+import io
 import json
 from pathlib import Path
+import shutil
 
 import numpy as np
 
-from pose_verification.datasets.inference_view import require_development_category
+from pose_verification.datasets.inference_view import (
+    DEVELOPMENT_CATEGORIES,
+    ScopeError,
+    require_development_category,
+)
 from pose_verification.datasets.robi_inventory import CATEGORIES, ViewSpec, view_paths
 from pose_verification.datasets.robi_scene import load_pose_table, pose_names_follow_numeric_order
 from pose_verification.evaluation.alignment import VERIFIED_OBJECT_TO_WORLD, as_object_to_world
 from pose_verification.evaluation.development import write_csv
 from pose_verification.evaluation.displacement import identity_symmetry, match_candidate
 from pose_verification.evaluation.labels import TOLERANCES, label_candidate
+from pose_verification.evaluation.reconcile_features import key_coverage
 from pose_verification.geometry.mesh import TriangleMesh, load_stl_mm
 from pose_verification.geometry.symmetry import sixfold_local_y
 from pose_verification.geometry.transforms import (
@@ -22,9 +36,14 @@ from pose_verification.geometry.transforms import (
     check_ppf_transform,
     check_rigid_transform,
 )
-from pose_verification.preprocessing.storage import IntegrityError
+from pose_verification.preprocessing.storage import IntegrityError, read_json
 
-LABEL_SCHEMA = "development_label_store_v1"
+LABEL_SCHEMA = "development_label_partition_v1"
+OPERATIONAL_FILE = "operational.csv"
+DIAGNOSTIC_FILE = "diagnostic.csv"
+INDEX_FILE = "index.json"
+SHARED_LABEL_FILE = "labels.csv"
+PRIMARY_TOLERANCE = "10pct"
 LABEL_FIELDS = (
     "view_key",
     "category",
@@ -146,9 +165,8 @@ def write_label_store(
     meshes: Mapping[str, TriangleMesh] | None = None,
 ) -> dict[str, object]:
     output_dir = Path(output_dir)
-    if output_dir.exists() and any(output_dir.iterdir()):
+    if output_dir.exists():
         raise IntegrityError(f"refusing to overwrite label store {output_dir}")
-    output_dir.mkdir(parents=True, exist_ok=True)
     loaded_meshes = dict(meshes or {})
     annotation_cache: dict[tuple[str, int], list[np.ndarray]] = {}
     rows: list[dict[str, object]] = []
@@ -179,47 +197,177 @@ def write_label_store(
                 view_key=view.view_key,
             )
         )
-    write_csv(output_dir / "labels.csv", rows)
-    by_key = {str(row["candidate_key"]): row for row in rows}
-    if len(by_key) != len(rows):
-        raise IntegrityError("label store contains duplicate candidate keys")
-    payload = {
-        "schema": LABEL_SCHEMA,
-        "n_rows": len(rows),
-        "keys": [str(row["candidate_key"]) for row in rows],
-        "tolerances": [tolerance.name for tolerance in TOLERANCES],
-    }
-    (output_dir / "index.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    return payload
+    categories = list(dict.fromkeys(view.category for view in inventory))
+    return write_label_partitions(output_dir, rows, categories=categories)
 
 
-def load_category_labels(store_dir: Path, category: str) -> dict[str, bool]:
-    require_development_category(category)
-    from pose_verification.evaluation.development import read_csv
+def write_label_partitions(
+    store_dir: Path,
+    rows: Sequence[Mapping[str, object]],
+    *,
+    categories: Sequence[str],
+) -> dict[str, object]:
+    """Publish keyed label rows as one folder per category."""
 
-    labels = {}
-    for row in read_csv(Path(store_dir) / "labels.csv"):
-        if row["category"] != category:
+    store_dir = Path(store_dir)
+    staging = store_dir.with_name(store_dir.name + ".staging")
+    for path in (store_dir, staging):
+        if path.exists():
+            raise IntegrityError(f"refusing to overwrite label store {path}")
+    grouped: dict[str, list[Mapping[str, object]]] = {}
+    for category in categories:
+        grouped[require_development_category(category)] = []
+    for row in rows:
+        if row["category"] not in grouped:
+            raise IntegrityError(f"label row outside the requested categories: {row['candidate_key']}")
+        grouped[str(row["category"])].append(row)
+    try:
+        for category, members in grouped.items():
+            keys = _checked_keys(members, category)
+            folder = staging / category
+            write_csv(folder / OPERATIONAL_FILE, [row for row in members if _is_operational(row)])
+            write_csv(folder / DIAGNOSTIC_FILE, [row for row in members if not _is_operational(row)])
+            index = {
+                "schema": LABEL_SCHEMA,
+                "category": category,
+                "keys": keys,
+                "files": {
+                    name: hashlib.sha256((folder / name).read_bytes()).hexdigest()
+                    for name in (OPERATIONAL_FILE, DIAGNOSTIC_FILE)
+                },
+                "tolerances": [tolerance.name for tolerance in TOLERANCES],
+            }
+            (folder / INDEX_FILE).write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
+        staging.rename(store_dir)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return {"schema": LABEL_SCHEMA, "n_rows": len(rows), "categories": list(grouped)}
+
+
+def require_partitioned_labels(store_dir: Path) -> None:
+    """Reject a store whose categories share one file. An absent store is allowed."""
+
+    if (Path(store_dir) / SHARED_LABEL_FILE).exists():
+        raise IntegrityError(
+            f"{store_dir} keeps all categories in one label file and is preserved as historical "
+            "evidence; use a new output directory"
+        )
+
+
+def load_fitting_labels(
+    store_dir: Path,
+    *,
+    allowed_categories: Sequence[str],
+    keys: Sequence[str],
+    tolerance: str = PRIMARY_TOLERANCE,
+) -> dict[str, bool]:
+    """Return labels for exactly ``keys``, opening only allowed category folders.
+
+    Requests are checked before any file access. Diagnostic rows are never opened.
+    """
+
+    allowed = {require_development_category(category) for category in allowed_categories}
+    if tolerance not in {item.name for item in TOLERANCES}:
+        raise ValueError(f"unknown label tolerance: {tolerance}")
+    keys = list(keys)
+    if len(set(keys)) != len(keys):
+        raise IntegrityError("requested label keys must be unique")
+    needed = list(dict.fromkeys(key.split("|", 1)[0] for key in keys))
+    disallowed = [category for category in needed if category not in allowed]
+    if disallowed:
+        raise ScopeError(f"labels requested outside the allowed categories: {disallowed}")
+
+    labels: dict[str, bool] = {}
+    for category in needed:
+        index = _partition_index(store_dir, category)
+        for row in _partition_rows(store_dir, category, index, OPERATIONAL_FILE):
+            value = row[f"label_{tolerance}"]
+            if value not in ("True", "False"):
+                raise IntegrityError(f"undefined operational label for {row['candidate_key']}")
+            labels[row["candidate_key"]] = value == "True"
+    missing = [key for key in keys if key not in labels]
+    if missing:
+        raise IntegrityError(f"{len(missing)} fitting labels are missing, first {missing[0]}")
+    return {key: labels[key] for key in keys}
+
+
+def read_label_rows(store_dir: Path) -> list[dict[str, str]]:
+    """Read every partition, including diagnostics, for evaluation-side checks only."""
+
+    rows: list[dict[str, str]] = []
+    for category in DEVELOPMENT_CATEGORIES:
+        if not (Path(store_dir) / category).is_dir():
             continue
-        if row["valid_transform"] != "True":
-            continue
-        labels[row["candidate_key"]] = row["label_10pct"] == "True"
-    return labels
+        index = _partition_index(store_dir, category)
+        by_key = {
+            row["candidate_key"]: row
+            for name in (OPERATIONAL_FILE, DIAGNOSTIC_FILE)
+            for row in _partition_rows(store_dir, category, index, name)
+        }
+        if set(by_key) != set(index["keys"]):
+            raise IntegrityError(f"label partition is incomplete for {category}")
+        rows.extend(by_key[key] for key in index["keys"])
+    return rows
+
+
+def _partition_index(store_dir: Path, category: str) -> dict:
+    index = read_json(Path(store_dir) / category / INDEX_FILE)
+    if index.get("schema") != LABEL_SCHEMA or index.get("category") != category:
+        raise IntegrityError(f"label partition index does not belong to {category}")
+    return index
+
+
+def _partition_rows(store_dir: Path, category: str, index: Mapping, name: str) -> list[dict[str, str]]:
+    path = Path(store_dir) / category / name
+    payload = path.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != index["files"].get(name):
+        raise IntegrityError(f"label partition file changed: {category}/{name}")
+    rows = list(csv.DictReader(io.StringIO(payload.decode("utf-8"), newline="")))
+    keys = _checked_keys(rows, category)
+    if not set(keys) <= set(index["keys"]):
+        raise IntegrityError(f"label partition has unindexed keys: {category}/{name}")
+    if any(_is_operational(row) != (name == OPERATIONAL_FILE) for row in rows):
+        raise IntegrityError(f"operational and diagnostic labels are mixed: {category}/{name}")
+    return rows
+
+
+def _checked_keys(rows: Sequence[Mapping[str, object]], category: str) -> list[str]:
+    keys = [str(row["candidate_key"]) for row in rows]
+    if any(row["category"] != category for row in rows) or any(
+        not key.startswith(f"{category}|") for key in keys
+    ):
+        raise IntegrityError(f"label rows from another category in {category}")
+    if len(set(keys)) != len(keys):
+        raise IntegrityError(f"duplicate label keys in {category}")
+    if any(not _diagnostic_flag_is_consistent(row) for row in rows):
+        raise IntegrityError(f"diagnostic flag contradicts transform validity in {category}")
+    return keys
+
+
+def _is_operational(row: Mapping[str, object]) -> bool:
+    return _norm(row["valid_transform"]) == "True"
+
+
+def _diagnostic_flag_is_consistent(row: Mapping[str, object]) -> bool:
+    """``diagnostic_label`` marks an invalid transform whose distance is descriptive only."""
+
+    return {_norm(row["valid_transform"]), _norm(row["diagnostic_label"])} == {"True", "False"}
 
 
 def compare_label_rows(
     fresh: Sequence[Mapping[str, object]],
     historical: Sequence[Mapping[str, str]],
 ) -> dict[str, object]:
+    """Compare every label field and distance after requiring one-to-one keys in order."""
+
+    keys = key_coverage(
+        [str(row["candidate_key"]) for row in fresh],
+        [row["candidate_key"] for row in historical],
+    )
     historical_by_key = {row["candidate_key"]: row for row in historical}
     mismatches = []
     max_abs = 0.0
-    missing = []
-    extra = []
-    fresh_keys = [str(row["candidate_key"]) for row in fresh]
-    hist_keys = [row["candidate_key"] for row in historical]
-    missing = [key for key in hist_keys if key not in set(fresh_keys)]
-    extra = [key for key in fresh_keys if key not in historical_by_key]
     discrete_fields = (
         "valid_transform",
         "diagnostic_label",
@@ -276,15 +424,21 @@ def compare_label_rows(
                         "abs_error_mm": error,
                     }
                 )
+    flag_errors = [
+        str(row["candidate_key"])
+        for row in (*fresh, *historical)
+        if not _diagnostic_flag_is_consistent(row)
+    ]
     return {
-        "n_fresh": len(fresh),
-        "n_historical": len(historical),
-        "missing": missing,
-        "extra": extra,
+        "keys": keys,
+        "n_invalid_fresh": sum(not _is_operational(row) for row in fresh),
+        "n_invalid_historical": sum(not _is_operational(row) for row in historical),
+        "n_diagnostic_flag_errors": len(flag_errors),
         "n_mismatches": len(mismatches),
         "mismatches": mismatches[:50],
         "max_abs_distance_error_mm": max_abs,
         "exact_discrete": not any(item["field"] in discrete_fields for item in mismatches),
+        "exact": keys["exact"] and not mismatches and not flag_errors,
     }
 
 

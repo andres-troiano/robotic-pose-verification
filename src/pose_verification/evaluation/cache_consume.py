@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from pose_verification.datasets.inference_view import DEVELOPMENT_CATEGORIES, require_development_category
-from pose_verification.evaluation.label_store import load_category_labels
+from pose_verification.evaluation.label_store import load_fitting_labels
 from pose_verification.models.signed_reader import attach_signed_cache, verify_signed_cache
 from pose_verification.models.spatial_maps import unsigned_from_signed
 
@@ -23,7 +23,7 @@ def consume_development_cache(
     held_out_category: str,
     subset_keys: Sequence[str] | None = None,
 ) -> dict[str, object]:
-    """Open the bounded reader and request labels only for the fitting category."""
+    """Open the bounded reader and only the fitting category's label partition."""
 
     require_development_category(fitting_category)
     require_development_category(held_out_category)
@@ -56,9 +56,11 @@ def consume_development_cache(
         half = 0.5 * (signed[1] + signed[2])
         if not np.array_equal(unsigned[1], half.astype(np.float32)):
             unsigned_ok = False
-    labels = load_category_labels(label_store, fitting_category)
-    missing_labels = [key for key in fitting_keys if key not in labels]
-    leaked = [key for key in labels if key.startswith(held_out_category + "|")]
+    labels = load_fitting_labels(
+        label_store,
+        allowed_categories=(fitting_category,),
+        keys=fitting_keys,
+    )
     return {
         "n_keys": len(keys),
         "order_preserved": keys == list(verified.index["keys"]),
@@ -69,7 +71,5 @@ def consume_development_cache(
         "subset_keys": requested,
         "unsigned_ok": unsigned_ok,
         "fitting_labels_loaded": len(labels),
-        "missing_fitting_labels": missing_labels[:10],
-        "held_out_labels_loaded": leaked,
         "receipt_schema": verified.receipt["schema"],
     }

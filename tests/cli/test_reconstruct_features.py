@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evaluation"))
+import pytest
 
 from pose_verification.cli.reconstruct_features import main
 from pose_verification.evaluation.development import read_csv
+from pose_verification.evaluation.run_guard import verify_locked_identities
 from pose_verification.rendering.depth import render_depth
 from pose_verification.rendering.observer import default_renderer_is_python
 
@@ -16,6 +16,9 @@ from feature_fixtures import write_development_fixture
 
 SPEC = "src/pose_verification/protocol/transfer_specification.json"
 LOCK = "artifacts/models/transfer_protocol_v3/lock_manifest.json"
+DESIGN = "internal/project_design.md"
+
+pytestmark = pytest.mark.usefixtures("stand_in_identities")
 
 
 def _cli(root: Path, output: Path, *extra: str) -> int:
@@ -64,6 +67,20 @@ def test_cli_rejects_transfer_scope_before_scene_access(tmp_path: Path) -> None:
     )
     assert code == 1
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.skipif(
+    not (Path(LOCK).is_file() and Path(DESIGN).is_file()),
+    reason="the frozen design and lock files are not published",
+)
+def test_locked_identities_match_when_available() -> None:
+    record = verify_locked_identities(
+        workspace=Path("."),
+        specification_path=Path(SPEC),
+        lock_path=Path(LOCK),
+        design_path=Path(DESIGN),
+    )
+    assert record["locked_sources_match"] is True
 
 
 def test_default_renderer_stays_python() -> None:
