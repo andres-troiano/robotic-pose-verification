@@ -146,6 +146,7 @@ SCIENTIFIC_CODE = (
     "src/pose_verification/evaluation/feature_worker.py",
     "src/pose_verification/evaluation/isolated_features.py",
     "src/pose_verification/evaluation/observer_evidence.py",
+    "src/pose_verification/evaluation/renderer_dispatch.py",
     "src/pose_verification/evaluation/support.py",
     "src/pose_verification/rendering/depth.py",
 )
@@ -154,6 +155,26 @@ CANDIDATE_CODE = (
     "src/pose_verification/rendering/compiled.py",
     "src/pose_verification/rendering/observer.py",
     "src/pose_verification/rendering/triangle_depth.cpp",
+)
+# These may change between invocations of one run. Each invocation records them.
+SCHEDULING_CODE = (
+    "src/pose_verification/cli/reconstruct_features.py",
+    "src/pose_verification/evaluation/reconstruction_schedule.py",
+    "src/pose_verification/evaluation/run_accounting.py",
+    "src/pose_verification/evaluation/run_guard.py",
+    "src/pose_verification/evaluation/run_telemetry.py",
+    "src/pose_verification/thread_limits.py",
+)
+RENDERER_CHECK_CODE = (
+    "src/pose_verification/datasets/synthetic_scenes.py",
+    "src/pose_verification/evaluation/renderer_parity.py",
+    "src/pose_verification/evaluation/renderer_rehearsal.py",
+    "src/pose_verification/rendering/qualification.py",
+)
+DOWNSTREAM_CODE = (
+    "src/pose_verification/evaluation/cache_consume.py",
+    "src/pose_verification/evaluation/label_store.py",
+    "src/pose_verification/evaluation/reconcile_features.py",
 )
 INPUT_FIELDS = (
     "scope",
@@ -164,6 +185,7 @@ INPUT_FIELDS = (
     "ordered_view_keys",
     "camera_policy",
     "renderer",
+    "renderer_identity",
     "smoke_only",
     "skip_candidate",
     "preflight_sha256",
@@ -191,6 +213,32 @@ def identity_record(
             "qualified": bool(candidate.get("qualified")),
         },
         "inputs": {field: manifest.get(field) for field in INPUT_FIELDS},
+    }
+
+
+def invocation_record(
+    *,
+    workspace: Path,
+    first_manifest: Mapping[str, object],
+    execution: Mapping[str, object],
+) -> dict[str, object]:
+    """Describe the code of one invocation and its changes since the run was created."""
+
+    code = {
+        "feature_affecting": code_hashes(workspace, SCIENTIFIC_CODE + CANDIDATE_CODE),
+        "scheduling": code_hashes(workspace, SCHEDULING_CODE),
+        "renderer_checks": code_hashes(workspace, RENDERER_CHECK_CODE),
+        "downstream": code_hashes(workspace, DOWNSTREAM_CODE),
+    }
+    recorded = first_manifest.get("code") or {}
+    return {
+        "schema": "reconstruction_invocation_v1",
+        "code": code,
+        "changed_since_first": {
+            group: [name for name, value in hashes.items() if recorded.get(name) != value]
+            for group, hashes in code.items()
+        },
+        "execution": dict(execution),
     }
 
 

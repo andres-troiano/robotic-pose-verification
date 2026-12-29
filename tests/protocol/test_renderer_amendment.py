@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 import inspect
 import json
 
@@ -18,17 +17,13 @@ from pose_verification.protocol.certification import synthetic_certification
 from pose_verification.protocol.preflight import validate_preflight_request
 from pose_verification.protocol.renderer_amendment import (
     PERMITTED_CHANGES,
-    QUALIFICATION,
     AmendmentError,
     build_draft,
-    build_problems,
     check_draft,
     draft_digest,
     require_amendment_scope,
-    require_qualified_build,
     semantic_diff,
 )
-from pose_verification.rendering import compiled
 from pose_verification.rendering.depth import render_depth
 
 
@@ -55,6 +50,7 @@ def test_draft_changes_only_the_permitted_fields(current, draft) -> None:
     for name in ("version", "status", "unresolved_choices"):
         restored[name] = current[name]
     restored["geometry"]["renderer"] = current["geometry"]["renderer"]
+    restored["execution"]["integrity_checks"] = current["execution"]["integrity_checks"]
     assert restored == current
     for name in ("isolation", "near_z_mm"):
         assert draft["proposed"]["geometry"]["renderer"][name] == current["geometry"]["renderer"][name]
@@ -78,7 +74,8 @@ def test_drafting_leaves_the_active_specification_and_renderer_unchanged(current
         ("models.spatial.execution.device", "mps"),
         ("evaluation.operational.coverage_target", 0.9),
         ("evaluation.decisions.tie_break.seed", 18),
-        ("execution.integrity_checks", "none"),
+        ("execution.post_freeze_corrections", "none"),
+        ("execution.prohibited", []),
         ("execution.sealing", "seal each fold separately"),
         ("execution.target_label_isolation", "none"),
         ("folds.plan", []),
@@ -94,6 +91,39 @@ def test_drafting_leaves_the_active_specification_and_renderer_unchanged(current
 def test_changed_scientific_setting_is_rejected(current, draft, field, value) -> None:
     _set(draft["proposed"], field, value)
     with pytest.raises(AmendmentError, match=f"unrelated change: modified {field}"):
+        require_amendment_scope(current, draft["proposed"])
+
+
+def test_integrity_exception_keeps_the_rule_and_is_bounded(current, draft) -> None:
+    proposed = draft["proposed"]["execution"]["integrity_checks"]
+    assert proposed["rule"] == current["execution"]["integrity_checks"]
+    exception = proposed["exception"]
+    assert exception["max_checks"] == 135 and exception["max_checks_per_scene"] == 3
+    assert exception["decided_by"] == ["equality", "coverage"]
+    assert "labels" in exception["excludes"] and "timing" in exception["excludes"]
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("execution.integrity_checks", "any comparison"),
+        ("execution.integrity_checks.rule", "keys only"),
+        ("execution.integrity_checks.exception.max_checks", 136),
+        ("execution.integrity_checks.exception.max_checks_per_scene", 4),
+        ("execution.integrity_checks.exception.excludes", ["labels"]),
+        ("execution.integrity_checks.exception.decided_by", ["equality", "coverage", "speed"]),
+        ("execution.integrity_checks.exception.applies_to", "every reserved check"),
+        ("execution.integrity_checks.second_exception", {}),
+        ("geometry.renderer.qualification.library_sha256", "0" * 64),
+        ("geometry.renderer.qualification.host.chip", "Apple M5"),
+        ("geometry.renderer.reserved_parity.positions", ["0"]),
+        ("geometry.renderer.execution_guard.fallback", "python"),
+        ("unresolved_choices", [{"choice": "none", "detail": "nothing is open"}]),
+    ],
+)
+def test_broader_value_in_a_permitted_field_is_rejected(current, draft, field, value) -> None:
+    _set(draft["proposed"], field, value)
+    with pytest.raises(AmendmentError, match=f"proposed value differs on {field}"):
         require_amendment_scope(current, draft["proposed"])
 
 
@@ -115,8 +145,7 @@ def test_removed_added_and_absent_fields_are_rejected(current, draft) -> None:
 def test_stored_draft_must_equal_a_fresh_derivation(current, draft) -> None:
     check_draft(json.loads(json.dumps(draft)), current)
     for field, value in (
-        ("proposed.geometry.renderer.qualification.library_sha256", "0" * 64),
-        ("proposed.geometry.renderer.reserved_parity.positions", ["0"]),
+        ("schema", "renderer_specification"),
         ("runnable", True),
         ("evidence.development_comparison.mismatches", 1),
     ):
@@ -178,112 +207,6 @@ def test_draft_cannot_satisfy_the_active_freeze_and_launch_checks(
     monkeypatch.setattr(active, "VERSION", 4)
     with pytest.raises(ValueError, match="geometry.renderer"):
         active.require_frozen(draft["proposed"])
-
-
-@pytest.fixture
-def build(tmp_path):
-    """A stand-in library with a complete record and a matching qualification."""
-
-    library = tmp_path / "library.bin"
-    library.write_bytes(b"not a loadable library")
-    qualification = copy.deepcopy(QUALIFICATION)
-    qualification["library_sha256"] = sha256_file(library)
-    record = {
-        "architecture": "arm64",
-        "candidate": {
-            name: qualification["build"][name] for name in ("compiler", "compiler_version", "flags")
-        },
-        "candidate_library_sha256": qualification["library_sha256"],
-    }
-    path = tmp_path / "build.json"
-
-    def write(payload) -> None:
-        path.write_text(json.dumps(payload), encoding="utf-8")
-        qualification["build_record_sha256"] = sha256_file(path)
-
-    write(record)
-    return {
-        "qualification": qualification,
-        "library": library,
-        "record": record,
-        "path": path,
-        "write": write,
-    }
-
-
-def _problems(build, **changes) -> list[str]:
-    arguments = {
-        "library": build["library"],
-        "build_record": build["path"],
-        "architecture": "arm64",
-        **changes,
-    }
-    return build_problems(build["qualification"], **arguments)
-
-
-def test_matching_build_is_accepted_without_loading_the_library(build, monkeypatch) -> None:
-    def refuse(*_args, **_kwargs):
-        raise AssertionError("the guard must not load or compile a library")
-
-    monkeypatch.setattr(compiled, "CDLL", refuse)
-    monkeypatch.setattr(compiled.subprocess, "run", refuse)
-    before = sorted(build["library"].parent.iterdir())
-    assert _problems(build) == []
-    require_qualified_build(
-        build["qualification"],
-        library=build["library"],
-        build_record=build["path"],
-        architecture="arm64",
-    )
-    assert sorted(build["library"].parent.iterdir()) == before
-
-
-def test_missing_or_changed_identities_block_the_proposed_path(build, tmp_path) -> None:
-    assert _problems(build, library=None) == ["compiled library is missing"]
-    assert _problems(build, build_record=tmp_path / "absent.json") == ["build record is missing"]
-    assert _problems(build, architecture="x86_64") == [
-        "machine architecture differs from the qualified build"
-    ]
-    other = tmp_path / "other.bin"
-    other.write_bytes(b"another library")
-    assert _problems(build, library=other) == [
-        "compiled library differs from the qualified library"
-    ]
-    for part in ("binding", "source"):
-        altered = {**build, "qualification": copy.deepcopy(build["qualification"])}
-        altered["qualification"][part]["sha256"] = hashlib.sha256(b"edited").hexdigest()
-        assert len(_problems(altered)) == 1
-        with pytest.raises(AmendmentError, match=part):
-            require_qualified_build(
-                altered["qualification"],
-                library=build["library"],
-                build_record=build["path"],
-                architecture="arm64",
-            )
-
-
-def test_incomplete_or_different_build_evidence_blocks_the_proposed_path(build) -> None:
-    record = build["record"]
-    for name in ("compiler", "compiler_version", "flags"):
-        partial = copy.deepcopy(record)
-        del partial["candidate"][name]
-        build["write"](partial)
-        assert _problems(build) == [f"build record is incomplete: {name}"]
-    for name, reported in (
-        ("architecture", "architecture"),
-        ("candidate_library_sha256", "library_sha256"),
-        ("candidate", "candidate"),
-    ):
-        build["write"]({key: value for key, value in record.items() if key != name})
-        assert _problems(build) == [f"build record is incomplete: {reported}"]
-    fast = copy.deepcopy(record)
-    fast["candidate"]["flags"] = [*fast["candidate"]["flags"], "-ffast-math"]
-    build["write"](fast)
-    assert _problems(build) == ["build record differs on flags"]
-    # A complete record that is not the reviewed one is refused as well.
-    build["write"](record)
-    build["path"].write_text(json.dumps(record, indent=2), encoding="utf-8")
-    assert _problems(build) == ["build record differs from the qualified record"]
 
 
 def test_semantic_diff_separates_number_types_and_reports_both_values() -> None:

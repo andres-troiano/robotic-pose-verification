@@ -15,6 +15,7 @@ from pose_verification.evaluation.development import read_csv, write_csv
 from pose_verification.evaluation.eligibility import fitting_eligible_keys
 from pose_verification.evaluation.evidence_cache import write_view_cache
 from pose_verification.evaluation.isolated_features import ViewFeatures, encode_view_maps
+from pose_verification.evaluation.renderer_dispatch import PYTHON_IDENTITY
 from pose_verification.evaluation.shards import SHARD_SCHEMA, input_hashes
 from pose_verification.geometry.transforms import (
     CAMERA_POLICY_GRAM,
@@ -53,6 +54,7 @@ def write_feature_shard(
     camera_policy: str = CAMERA_POLICY_GRAM,
     fault: str | None = None,
     maps: list | None = None,
+    renderer: Mapping[str, str] = PYTHON_IDENTITY,
 ) -> dict[str, object]:
     """Validate and publish one feature shard. Incomplete writes are not marked complete."""
 
@@ -71,6 +73,7 @@ def write_feature_shard(
                 "reason": features.exclusion_reason,
                 "details": features.exclusion_details,
                 "inputs": dict(inputs),
+                "renderer_identity": dict(renderer),
             }
             _write_json(staging / EXCLUDED_FILE, payload)
             _publish_dir(staging, shard)
@@ -96,7 +99,8 @@ def write_feature_shard(
             "empty_predictions": features.n_proposals == 0,
             "skipped_nonpositive_triangles": features.skipped_nonpositive_triangles,
             "inputs": dict(inputs),
-            "renderer": "pose_verification.rendering.depth.render_depth",
+            "renderer": renderer["implementation"],
+            "renderer_identity": dict(renderer),
         }
         _write_json(staging / "manifest.json", manifest)
         if fault == FAULT_PARTIAL:
@@ -106,6 +110,7 @@ def write_feature_shard(
             view_key=features.view_key,
             inputs=dict(inputs),
             camera_policy=camera_policy,
+            renderer=renderer,
         )
         if fault == FAULT_UNACKNOWLEDGED:
             _publish_dir(staging, shard)
@@ -124,6 +129,7 @@ def shard_is_complete(
     view_key: str,
     inputs: Mapping[str, str],
     camera_policy: str = CAMERA_POLICY_GRAM,
+    renderer: Mapping[str, str] = PYTHON_IDENTITY,
 ) -> bool:
     marker_path = Path(shard) / COMPLETE_FILE
     if not marker_path.is_file():
@@ -139,6 +145,8 @@ def shard_is_complete(
         return False
     if payload.get("inputs") != dict(inputs):
         return False
+    if payload.get("renderer_identity") != dict(renderer):
+        return False
     outputs = payload.get("outputs", {})
     if set(outputs) != set(FEATURE_OUTPUTS):
         return False
@@ -146,7 +154,8 @@ def shard_is_complete(
         path = Path(shard) / name
         if not path.is_file() or outputs.get(name) != sha256_file(path):
             return False
-    return True
+    manifest = json.loads((Path(shard) / "manifest.json").read_text(encoding="utf-8"))
+    return manifest.get("renderer_identity") == dict(renderer)
 
 
 def shard_is_excluded(
@@ -154,6 +163,7 @@ def shard_is_excluded(
     *,
     view_key: str,
     inputs: Mapping[str, str],
+    renderer: Mapping[str, str] = PYTHON_IDENTITY,
 ) -> bool:
     marker = Path(shard) / EXCLUDED_FILE
     if not marker.is_file():
@@ -164,6 +174,7 @@ def shard_is_excluded(
         and payload.get("view_key") == view_key
         and payload.get("inputs") == dict(inputs)
         and payload.get("reason") == "invalid_camera"
+        and payload.get("renderer_identity") == dict(renderer)
     )
 
 
@@ -173,14 +184,74 @@ def require_verified_unit(
     view_key: str,
     inputs: Mapping[str, str],
     camera_policy: str = CAMERA_POLICY_GRAM,
+    renderer: Mapping[str, str] = PYTHON_IDENTITY,
 ) -> str:
-    if shard_is_complete(shard, view_key=view_key, inputs=inputs, camera_policy=camera_policy):
+    if shard_is_complete(
+        shard, view_key=view_key, inputs=inputs, camera_policy=camera_policy, renderer=renderer
+    ):
         return "complete"
-    if shard_is_excluded(shard, view_key=view_key, inputs=inputs):
+    if shard_is_excluded(shard, view_key=view_key, inputs=inputs, renderer=renderer):
         return "excluded"
     if Path(shard).exists():
         raise IntegrityError(f"stale, conflicting or corrupt feature shard for {view_key}")
     return "missing"
+
+
+def require_one_renderer(
+    shards_dir: Path, inventory: Sequence[ViewSpec], renderer: Mapping[str, str]
+) -> int:
+    """Check every published shard before any is reused, and return how many exist."""
+
+    published = 0
+    for view in inventory:
+        shard = shard_dir(shards_dir, view)
+        for name in (COMPLETE_FILE, EXCLUDED_FILE):
+            marker = shard / name
+            if not marker.is_file():
+                continue
+            published += 1
+            payload = json.loads(marker.read_text(encoding="utf-8"))
+            if payload.get("renderer_identity") != dict(renderer):
+                raise IntegrityError(
+                    f"feature shard has a missing or different renderer identity: {view.view_key}"
+                )
+    return published
+
+
+def require_cohort_sources(
+    cohort_dir: Path,
+    shards_dir: Path,
+    inventory: Sequence[ViewSpec],
+    renderer: Mapping[str, str],
+) -> None:
+    """Check that a stored cohort still describes the current shards and renderer."""
+
+    cohort_dir = Path(cohort_dir)
+    manifest = json.loads((cohort_dir / "cohort_manifest.json").read_text(encoding="utf-8"))
+    sources = json.loads((cohort_dir / "view_sources.json").read_text(encoding="utf-8"))
+    if manifest.get("renderer_identity") != dict(renderer):
+        raise IntegrityError("stored cohort has a missing or different renderer identity")
+    listed = [view.view_key for view in inventory]
+    if list(sources) != manifest["admitted_view_keys"] or sorted(listed) != sorted(
+        [*manifest["admitted_view_keys"], *manifest["excluded_view_keys"]]
+    ):
+        raise IntegrityError("stored cohort covers other views")
+    for view in inventory:
+        shard = shard_dir(shards_dir, view)
+        record = sources.get(view.view_key)
+        if record is None:
+            if not (shard / EXCLUDED_FILE).is_file():
+                raise IntegrityError(f"stored cohort differs from its shard: {view.view_key}")
+            continue
+        marker = shard / COMPLETE_FILE
+        if (
+            not marker.is_file()
+            or sha256_file(marker) != record["outputs_sha256"]
+            or not shard_is_complete(
+                shard, view_key=view.view_key, inputs=record["inputs"], renderer=renderer
+            )
+        ):
+            raise IntegrityError(f"stored cohort differs from its shard: {view.view_key}")
 
 
 def assemble_feature_cohort(
@@ -189,12 +260,14 @@ def assemble_feature_cohort(
     shards_dir: Path,
     inventory: Sequence[ViewSpec],
     camera_policy: str = CAMERA_POLICY_GRAM,
+    renderer: Mapping[str, str] = PYTHON_IDENTITY,
 ) -> dict[str, object]:
     """Publish a label-free cohort that the existing preprocessing bundle can read."""
 
     output_dir = Path(output_dir)
     if output_dir.exists() and any(output_dir.iterdir()):
         raise IntegrityError(f"refusing to overwrite feature cohort {output_dir}")
+    require_one_renderer(shards_dir, inventory, renderer)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     admitted: list[str] = []
@@ -214,6 +287,7 @@ def assemble_feature_cohort(
             view_key=view.view_key,
             inputs=json.loads((shard / COMPLETE_FILE).read_text(encoding="utf-8"))["inputs"],
             camera_policy=camera_policy,
+            renderer=renderer,
         ):
             raise IntegrityError(f"feature shard is incomplete: {view.view_key}")
         marker = json.loads((shard / COMPLETE_FILE).read_text(encoding="utf-8"))
@@ -247,6 +321,7 @@ def assemble_feature_cohort(
         "ppf_policy": PPF_POLICY_ORIENTED,
         "annotation_policy": "strict",
         "labels_present": False,
+        "renderer_identity": dict(renderer),
         "n_listed_views": len(inventory),
         "n_admitted_views": len(admitted),
         "n_excluded_views": len(excluded),
@@ -285,6 +360,7 @@ def _completion_marker(
     view_key: str,
     inputs: dict[str, str],
     camera_policy: str,
+    renderer: Mapping[str, str],
 ) -> dict[str, object]:
     outputs = {}
     for name in FEATURE_OUTPUTS:
@@ -300,6 +376,7 @@ def _completion_marker(
         "diagnostics": "lean",
         "inputs": inputs,
         "outputs": outputs,
+        "renderer_identity": dict(renderer),
         "feature_only": True,
     }
     tmp = shard / "COMPLETE.part"

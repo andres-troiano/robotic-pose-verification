@@ -35,6 +35,7 @@ from pose_verification.evaluation.observer_evidence import (
     verify_observer_record,
     write_observer_record,
 )
+from pose_verification.evaluation.renderer_dispatch import ActiveRenderer, RendererSelection
 from pose_verification.evaluation.support import SupportScore
 from pose_verification.geometry.camera import CameraIntrinsics
 from pose_verification.geometry.mesh import TriangleMesh
@@ -53,8 +54,14 @@ def init_worker(
     library_path: str | None,
     observer_dir: str | None,
     provenance: dict[str, object] | None = None,
+    renderer: RendererSelection | None = None,
 ) -> None:
     apply_thread_limits()
+    _WORKER.clear()
+    selection = renderer or RendererSelection()
+    if selection.compiled and library_path:
+        raise ValueError("the compiled renderer cannot also be observed as a candidate")
+    _WORKER["renderer"] = ActiveRenderer(selection)
     _WORKER["meshes"] = meshes
     _WORKER["intrinsics"] = intrinsics
     _WORKER["observer"] = CandidateObserver(
@@ -73,6 +80,9 @@ def process_view(task: dict) -> dict:
     view = parse_view_key(task["view_key"])
     paths = inference_paths(root, view)
     hashes = feature_input_hashes(paths)
+    renderer: ActiveRenderer = _WORKER["renderer"]
+    renderer.check_inputs(root, paths, hashes)
+    calls_before = renderer.native_calls
     shard = shard_dir(shards_dir, view)
     resume = bool(task.get("resume"))
     observer_required = bool(_WORKER.get("observer") and getattr(_WORKER.get("observer"), "enabled", False))
@@ -83,6 +93,7 @@ def process_view(task: dict) -> dict:
             shard,
             view_key=view.view_key,
             inputs=hashes,
+            renderer=renderer.identity,
         )
         if status in {"complete", "excluded"}:
             reused = _reuse_verified_view(
@@ -121,7 +132,7 @@ def process_view(task: dict) -> dict:
         features = excluded
         render_s = time.perf_counter() - render_started
     else:
-        for item in iter_view_candidates(scene):
+        for item in iter_view_candidates(scene, render_fn=renderer.render):
             skipped_total += int(item.skipped_nonpositive_triangles or 0)
             if (
                 item.valid_transform
@@ -189,12 +200,16 @@ def process_view(task: dict) -> dict:
     n_proposals = features.n_proposals
     n_valid = features.n_valid
     admitted = features.admitted
+    native_calls = renderer.native_calls - calls_before
+    if native_calls != (n_valid if renderer.compiled else 0):
+        raise IntegrityError(f"native calls do not match the valid proposals of {view.view_key}")
     write_feature_shard(
         shard,
         features,
         inputs=hashes,
         fault=task.get("fault"),
         maps=None if not admitted else encoded_maps,
+        renderer=renderer.identity,
     )
     release_view_arrays(features)
     return {
@@ -205,6 +220,7 @@ def process_view(task: dict) -> dict:
         "n_valid": n_valid,
         "n_compared": n_compared,
         "n_mismatch": n_mismatch,
+        "native_calls": native_calls,
         "render_s": render_s,
         "candidate_s": candidate_s,
         "elapsed_s": time.perf_counter() - started,

@@ -11,6 +11,7 @@ import time
 
 from pose_verification.datasets.robi_inventory import ViewSpec
 from pose_verification.evaluation.feature_worker import init_worker, process_view, view_task
+from pose_verification.evaluation.renderer_dispatch import RendererSelection
 from pose_verification.evaluation.run_telemetry import RunTelemetry
 
 
@@ -35,6 +36,7 @@ def reconstruct_views(
     log: Callable[[str], None],
     progress_every: int,
     stop_check: StopCheck | None = None,
+    renderer: RendererSelection | None = None,
 ) -> dict[str, object]:
     pending = deque(views)
     receipts_by_key: dict[str, dict] = {}
@@ -79,7 +81,7 @@ def reconstruct_views(
             )
 
     if workers == 1:
-        init_worker(meshes, intrinsics, library_path, observer_dir, provenance)
+        init_worker(meshes, intrinsics, library_path, observer_dir, provenance, renderer)
         while pending:
             reason = limit_reason()
             if reason is not None:
@@ -99,7 +101,7 @@ def reconstruct_views(
             max_workers=workers,
             mp_context=context,
             initializer=init_worker,
-            initargs=(meshes, intrinsics, library_path, observer_dir, provenance),
+            initargs=(meshes, intrinsics, library_path, observer_dir, provenance, renderer),
         )
         in_flight: dict[Future, str] = {}
         try:

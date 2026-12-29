@@ -9,27 +9,20 @@ from __future__ import annotations
 from collections.abc import Mapping
 import copy
 import hashlib
-from importlib import resources
-import json
-from pathlib import Path
-import platform
 
-from pose_verification.datasets.archives import sha256_file
-from pose_verification.evaluation.renderer_parity import PARITY_RULE
-from pose_verification.evaluation.run_guard import (
-    CANDIDATE_SOURCE_SHA256,
-    COMPILED_BINDING_SHA256,
-    DEPTH_SHA256,
-    PILOT_LIBRARY_SHA256,
-    SPEC_FINGERPRINT,
+from pose_verification.evaluation.renderer_parity import (
+    MAX_CHECKS_PER_SCENE,
+    PARITY_RULE,
+    planned_target_scenes,
 )
+from pose_verification.evaluation.run_guard import DEPTH_SHA256, SPEC_FINGERPRINT
 from pose_verification.protocol.specification import (
     VERSION,
     canonical_json,
     fingerprint,
     validate_specification,
 )
-from pose_verification.rendering.compiled import COMPILE_FLAGS
+from pose_verification.rendering.qualification import QUALIFICATION, packaged_hashes
 
 DRAFT_SCHEMA = "renderer_amendment_draft"
 COMPILED_RENDERER = "pose_verification.rendering.compiled.render_depth_compiled"
@@ -45,70 +38,44 @@ PERMITTED_CHANGES = {
     "geometry.renderer.qualification": "added",
     "geometry.renderer.execution_guard": "added",
     "geometry.renderer.reserved_parity": "added",
-}
-
-QUALIFICATION = {
-    "source": {"file": "rendering/triangle_depth.cpp", "sha256": CANDIDATE_SOURCE_SHA256},
-    "binding": {"file": "rendering/compiled.py", "sha256": COMPILED_BINDING_SHA256},
-    "library_sha256": PILOT_LIBRARY_SHA256,
-    "build_record_sha256": "052a67084b82f34d6a5fc3f52b1df1e1942d490c6281fd891317fc5e0847efa7",
-    "build": {
-        "compiler": "clang++",
-        "compiler_version": [
-            "Apple clang version 21.0.0 (clang-2100.4.1.1)",
-            "Target: arm64-apple-darwin27.2.0",
-            "Thread model: posix",
-        ],
-        "flags": [*COMPILE_FLAGS, "-dynamiclib"],
-        "architecture": "arm64",
-    },
+    "execution.integrity_checks": "modified",
 }
 
 EXECUTION_GUARD = {
     "check": (
-        "source, binding, library, build record, architecture and reference are verified "
-        "before any computation or output write; a missing or different value stops the run"
+        "scope, source, binding, library, build record, reference, host and the local "
+        "qualification record are verified before the library is loaded or output is written; "
+        "a missing or different value stops the run"
+    ),
+    "library_load": "each process loads exactly the bytes it hashed",
+    "operator_attestation": (
+        "required before activation, because the original records do not identify the machine"
     ),
     "compilation": "never implicit",
     "fallback": "none; no renderer is substituted for a run, category, view or proposal",
     "resume": "only with the same specification fingerprint and renderer qualification",
-    "other_builds": "require their own development comparison and synthetic boundary tests",
     "reference_runs": "the Python renderer runs under its own specification and run identity",
     "development_features": (
-        "fresh outputs of the configured renderer; features produced under another "
-        "specification are comparison references and never inputs"
+        "fresh outputs of the configured renderer for both development categories; features "
+        "produced under an earlier specification are read-only comparison references, with no "
+        "relabeling, reuse bridge or mixing"
     ),
     "comparison_records": "never enter features, labels, fitting, predictions or decisions",
 }
 
 UNRESOLVED_CHOICES = [
     {
-        "choice": "reserved_parity_rule",
+        "choice": "operator_host_attestation",
         "detail": (
-            "execution.integrity_checks allows keys, shapes, finiteness, ranges and hashes only. "
-            "An exact comparison of reserved values is a further kind of check and needs an "
-            "explicit decision."
+            "The original records do not name the chip or identify the machine. The operator must "
+            "attest that this is the original machine before activation."
         ),
     },
     {
-        "choice": "development_feature_reuse",
+        "choice": "preflight_reissue",
         "detail": (
-            "No current reader can accept features that keep an earlier specification identity. "
-            "The draft requires fresh development outputs unless such a record is approved."
-        ),
-    },
-    {
-        "choice": "build_source_link",
-        "detail": (
-            "The build record names the source by path without its hash. The link from source to "
-            "library rests on the pilot manifest."
-        ),
-    },
-    {
-        "choice": "qualified_host_scope",
-        "detail": (
-            "The comparison ran on one Apple M4. Whether the same library needs new boundary "
-            "tests on another arm64 host is not fixed."
+            "The checked preflight belongs to the current version. Whether the whole preflight is "
+            "repeated after a freeze is not decided."
         ),
     },
 ]
@@ -145,19 +112,24 @@ CALL_PATH = (
     "evaluation/feature_store.py",
     "evaluation/feature_worker.py",
     "evaluation/isolated_features.py",
+    "evaluation/reconstruction_schedule.py",
+    "evaluation/renderer_dispatch.py",
+    "evaluation/renderer_parity.py",
     "evaluation/support.py",
     "geometry/camera.py",
     "geometry/mesh.py",
     "geometry/transforms.py",
     "models/spatial_maps.py",
+    "rendering/compare.py",
     "rendering/compiled.py",
     "rendering/depth.py",
+    "rendering/qualification.py",
     "rendering/triangle_depth.cpp",
 )
 
 
 class AmendmentError(ValueError):
-    """Raised when the draft or its build evidence is not exactly the reviewed one."""
+    """Raised when the draft is not exactly the reviewed one."""
 
 
 def semantic_diff(current: object, proposed: object, path: str = "") -> list[dict[str, object]]:
@@ -192,7 +164,70 @@ def require_amendment_scope(
     absent = sorted(set(PERMITTED_CHANGES) - set(found))
     if absent:
         raise AmendmentError(f"expected change is absent: {absent[0]}")
+    expected = proposed_values(current)
+    for item in diff:
+        other = semantic_diff(expected[item["field"]], item["proposed"], item["field"])
+        if other:
+            raise AmendmentError(f"proposed value differs on {other[0]['field']}")
     return diff
+
+
+def proposed_values(current: Mapping[str, object]) -> dict[str, object]:
+    """Return the exact proposed value of every permitted change."""
+
+    renderer = current["geometry"]["renderer"]
+    return copy.deepcopy(
+        {
+            "version": VERSION + 1,
+            "status": "draft",
+            "unresolved_choices": UNRESOLVED_CHOICES,
+            "geometry.renderer.implementation": COMPILED_RENDERER,
+            "geometry.renderer.scope": (
+                "valid proposals of isolated reconstruction in development and reserved "
+                "categories; the joint alignment check stays on the reference"
+            ),
+            "geometry.renderer.reference": {
+                "implementation": renderer["implementation"],
+                "sha256": DEPTH_SHA256,
+            },
+            "geometry.renderer.qualification": QUALIFICATION,
+            "geometry.renderer.execution_guard": EXECUTION_GUARD,
+            "geometry.renderer.reserved_parity": PARITY_RULE,
+            "execution.integrity_checks": {
+                "rule": current["execution"]["integrity_checks"],
+                "exception": _parity_exception(current),
+            },
+        }
+    )
+
+
+def _parity_exception(current: Mapping[str, object]) -> dict[str, object]:
+    """Word the single exception to the reserved integrity rule."""
+
+    n_scenes = len(planned_target_scenes(current))
+    return {
+        "applies_to": "geometry.renderer.reserved_parity only; the rule holds everywhere else",
+        "allows": "exact comparison of the two renderers on the predeclared sample",
+        "planned_scenes": n_scenes,
+        "max_checks_per_scene": MAX_CHECKS_PER_SCENE,
+        "max_checks": n_scenes * MAX_CHECKS_PER_SCENE,
+        "renderer_choice": (
+            "fixed from synthetic and development evidence before any reserved check"
+        ),
+        "authorization": "a separately authorized run under this version once it is frozen",
+        "decided_by": ["equality", "coverage"],
+        "excludes": [
+            "labels",
+            "timing",
+            "tuning",
+            "alternative selection",
+            "performance summaries",
+        ],
+        "failure": "stops before publishing features or fitting; no change of renderer",
+        "later_changes": (
+            "explicit review and disclosure under execution.post_freeze_corrections"
+        ),
+    }
 
 
 def build_draft(specification: Mapping[str, object]) -> dict[str, object]:
@@ -202,25 +237,12 @@ def build_draft(specification: Mapping[str, object]) -> dict[str, object]:
     if fingerprint(current) != SPEC_FINGERPRINT:
         raise AmendmentError("the draft must start from the active specification")
     proposed = copy.deepcopy(current)
-    proposed["version"] = VERSION + 1
-    proposed["status"] = "draft"
-    proposed["unresolved_choices"] = copy.deepcopy(UNRESOLVED_CHOICES)
-    proposed["geometry"]["renderer"].update(
-        {
-            "implementation": COMPILED_RENDERER,
-            "scope": (
-                "valid proposals of isolated reconstruction in development and reserved "
-                "categories; the joint alignment check stays on the reference"
-            ),
-            "reference": {
-                "implementation": current["geometry"]["renderer"]["implementation"],
-                "sha256": DEPTH_SHA256,
-            },
-            "qualification": copy.deepcopy(QUALIFICATION),
-            "execution_guard": dict(EXECUTION_GUARD),
-            "reserved_parity": copy.deepcopy(PARITY_RULE),
-        }
-    )
+    for field, value in proposed_values(current).items():
+        *parents, name = field.split(".")
+        target = proposed
+        for parent in parents:
+            target = target[parent]
+        target[name] = value
     body = {
         "schema": DRAFT_SCHEMA,
         "runnable": False,
@@ -251,81 +273,3 @@ def check_draft(draft: Mapping[str, object], specification: Mapping[str, object]
     differing = semantic_diff(expected, draft)
     if differing:
         raise AmendmentError(f"stored draft differs on {differing[0]['field']}")
-
-
-def packaged_hashes(files: tuple[str, ...]) -> dict[str, str]:
-    package = resources.files("pose_verification")
-    return {
-        name: hashlib.sha256(package.joinpath(name).read_bytes()).hexdigest() for name in files
-    }
-
-
-def build_problems(
-    qualification: Mapping[str, object],
-    *,
-    library: Path | None,
-    build_record: Path | None,
-    architecture: str | None = None,
-) -> list[str]:
-    """Compare files with a qualification. The library is hashed and never loaded."""
-
-    source, binding = qualification["source"], qualification["binding"]
-    installed = packaged_hashes((source["file"], binding["file"], "rendering/depth.py"))
-    problems = []
-    if installed[source["file"]] != source["sha256"]:
-        problems.append("rasterizer source differs from the qualified source")
-    if installed[binding["file"]] != binding["sha256"]:
-        problems.append("binding differs from the qualified binding")
-    if installed["rendering/depth.py"] != DEPTH_SHA256:
-        problems.append("reference renderer differs from the locked source")
-    if (architecture or platform.machine()) != qualification["build"]["architecture"]:
-        problems.append("machine architecture differs from the qualified build")
-    if library is None or not Path(library).is_file():
-        problems.append("compiled library is missing")
-    elif sha256_file(Path(library)) != qualification["library_sha256"]:
-        problems.append("compiled library differs from the qualified library")
-    problems.extend(_record_problems(qualification, build_record))
-    return problems
-
-
-def require_qualified_build(
-    qualification: Mapping[str, object],
-    *,
-    library: Path | None,
-    build_record: Path | None,
-    architecture: str | None = None,
-) -> None:
-    """Stop before any computation or write unless every build identity matches."""
-
-    problems = build_problems(
-        qualification, library=library, build_record=build_record, architecture=architecture
-    )
-    if problems:
-        raise AmendmentError("; ".join(problems))
-
-
-def _record_problems(qualification: Mapping[str, object], path: Path | None) -> list[str]:
-    if path is None or not Path(path).is_file():
-        return ["build record is missing"]
-    problems = []
-    if sha256_file(Path(path)) != qualification["build_record_sha256"]:
-        problems.append("build record differs from the qualified record")
-    try:
-        record = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return [*problems, "build record is not valid JSON"]
-    candidate = record.get("candidate") if isinstance(record, dict) else None
-    if not isinstance(candidate, dict):
-        return [*problems, "build record is incomplete: candidate"]
-    found = {
-        **{name: candidate.get(name) for name in ("compiler", "compiler_version", "flags")},
-        "architecture": record.get("architecture"),
-        "library_sha256": record.get("candidate_library_sha256"),
-    }
-    expected = {**qualification["build"], "library_sha256": qualification["library_sha256"]}
-    for name, value in expected.items():
-        if found[name] is None:
-            problems.append(f"build record is incomplete: {name}")
-        elif found[name] != value:
-            problems.append(f"build record differs on {name}")
-    return problems

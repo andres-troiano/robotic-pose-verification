@@ -10,7 +10,9 @@ import numpy as np
 import pytest
 
 from pose_verification.datasets.inference_view import load_inference_view
+from pose_verification.datasets.robi_inventory import parse_listed_view_ids
 from pose_verification.evaluation.isolated_features import reconstruct_view_features
+from pose_verification.evaluation import renderer_parity
 from pose_verification.evaluation.renderer_parity import (
     PARITY_RULE,
     compare_proposal,
@@ -28,16 +30,30 @@ LIBRARY = os.environ.get("POSE_VERIFICATION_NATIVE_LIBRARY")
 SCENE = ("gear", 1)
 
 
-def _row(view: int, index: int, *, scene=SCENE, valid: bool = True, status: str = "admitted"):
-    view_key = f"{scene[0]}|{scene[1]}|Ensenso|PPF|{view}"
+def _view(view: int, count: int | None, *, scene=SCENE) -> dict[str, object]:
     return {
-        "candidate_key": f"{view_key}|{index}",
-        "view_key": view_key,
-        "candidate_index0": index,
-        "valid_transform": valid,
-        "transform_reasons": [] if valid else ["orthogonality"],
-        "view_status": status,
+        "view_key": f"{scene[0]}|{scene[1]}|Ensenso|PPF|{view}",
+        "view_status": "excluded" if count is None else "admitted",
+        "n_proposals": count,
     }
+
+
+def _rows(view: dict[str, object], invalid=()) -> list[dict[str, object]]:
+    return [
+        {
+            "candidate_key": f"{view['view_key']}|{index}",
+            "view_key": view["view_key"],
+            "candidate_index0": index,
+            "valid_transform": index not in invalid,
+            "transform_reasons": ["orthogonality"] if index in invalid else [],
+        }
+        for index in range(view["n_proposals"] or 0)
+    ]
+
+
+def _select(*views, planned=(SCENE,)) -> dict[str, object]:
+    rows = [row for view in views for row in _rows(view)]
+    return select_parity_sample(views, rows, planned_scenes=planned)
 
 
 def _suffixes(selection) -> list[str]:
@@ -48,72 +64,96 @@ def _suffixes(selection) -> list[str]:
     "n, positions",
     [(0, []), (1, [0]), (2, [0, 1]), (3, [0, 1, 2]), (4, [0, 1, 3]), (5, [0, 2, 4]), (8, [0, 3, 7])],
 )
-def test_first_middle_and_last_positions_are_kept_once(n, positions) -> None:
-    selection = select_parity_sample([_row(3, i) for i in range(n)], planned_scenes=[SCENE])
+def test_first_lower_middle_and_last_positions_are_kept_once(n, positions) -> None:
+    selection = _select(_view(3, n))
     assert selection["scenes"][0]["positions"] == positions
     assert _suffixes(selection) == [f"3|{i}" for i in positions]
 
 
-def test_selection_ignores_input_order_and_sorts_numerically() -> None:
-    rows = [_row(view, index) for view in (2, 10) for index in range(11)]
-    expected = select_parity_sample(rows, planned_scenes=[SCENE])
-    assert _suffixes(expected) == ["2|0", "2|10", "10|10"]
+def test_selection_follows_the_listed_view_order_and_not_the_numeric_one(tmp_path) -> None:
+    listing = tmp_path / "list.txt"
+    listing.write_text("view_12\nview_3\nview_10\n", encoding="utf-8")
+    listed = parse_listed_view_ids(listing)
+    assert listed == [12, 3, 10]
+    selection = _select(*(_view(view, 2) for view in listed))
+    numeric = _select(*(_view(view, 2) for view in sorted(listed)))
+    assert _suffixes(selection) == ["12|0", "3|0", "10|1"]
+    assert _suffixes(numeric) == ["3|0", "10|0", "12|1"]
+    assert selection["valid_inventory_sha256"] != numeric["valid_inventory_sha256"]
+
+
+def test_proposal_rows_may_arrive_in_any_order() -> None:
+    views = [_view(2, 11), _view(10, 11)]
+    rows = [row for view in views for row in _rows(view)]
     shuffled = list(rows)
     random.Random(5).shuffle(shuffled)
-    assert select_parity_sample(shuffled, planned_scenes=[SCENE]) == expected
-
-
-def test_repeated_hypotheses_keep_their_distinct_indices() -> None:
-    # Identical transforms are invisible here: only the full key identifies a proposal.
-    selection = select_parity_sample([_row(4, 0), _row(4, 1), _row(4, 7)], planned_scenes=[SCENE])
-    assert _suffixes(selection) == ["4|0", "4|1", "4|7"]
-    with pytest.raises(ValueError, match="duplicate proposal key"):
-        select_parity_sample([_row(4, 0), _row(4, 0)], planned_scenes=[SCENE])
+    expected = select_parity_sample(views, rows, planned_scenes=[SCENE])
+    assert _suffixes(expected) == ["2|0", "2|10", "10|10"]
+    assert select_parity_sample(views, shuffled, planned_scenes=[SCENE]) == expected
 
 
 def test_invalid_proposals_and_excluded_views_are_not_selected() -> None:
-    rows = [_row(1, 0, valid=False), _row(1, 1), _row(0, 0, status="excluded"), _row(2, 0)]
-    selection = select_parity_sample(rows, planned_scenes=[SCENE])
+    views = [_view(0, None), _view(1, 2), _view(2, 1)]
+    rows = [*_rows(views[1], invalid={0}), *_rows(views[2])]
+    selection = select_parity_sample(views, rows, planned_scenes=[SCENE])
     assert _suffixes(selection) == ["1|1", "2|0"]
     assert selection["scenes"][0]["n_valid"] == 2
+
+
+def test_missing_scene_is_an_error_and_a_read_empty_scene_is_recorded() -> None:
+    planned = [("gear", 1), ("gear", 2)]
+    with pytest.raises(ValueError, match=r"missing from the inventory: gear\|2"):
+        _select(_view(1, 1), planned=planned)
+    with pytest.raises(ValueError, match=r"no admitted view: gear\|2"):
+        _select(_view(1, 1), _view(1, None, scene=("gear", 2)), planned=planned)
+    selection = _select(_view(1, 1), _view(1, 0, scene=("gear", 2)), planned=planned)
+    assert selection["empty_scenes"] == ["gear|2"]
+    assert selection["scenes"][1]["n_admitted_views"] == 1
 
 
 @pytest.mark.parametrize(
     "change, message",
     [
-        ({"support": 0.4}, "validity fields only"),
-        ({"label_10pct": True}, "validity fields only"),
-        ({"view_status": "unreadable"}, "unresolved view status"),
-        ({"valid_transform": "True"}, "must be boolean"),
-        ({"candidate_index0": 5}, "inconsistent proposal key"),
-        ({"candidate_key": "gear|1|Ensenso|PPF|3|00", "candidate_index0": "00"}, "plain integers"),
+        (lambda views, rows: rows.pop(), "recorded count"),
+        (lambda views, rows: rows.append(rows[0]), "duplicate proposal key"),
+        (lambda views, rows: views.append(views[0]), "duplicate view key"),
+        (lambda views, rows: views[0].update(n_proposals=4), "recorded count"),
+        (lambda views, rows: views[0].update(n_proposals=None), "needs a proposal count"),
+        (lambda views, rows: views[0].update(view_status="unreadable"), "unresolved view status"),
+        (lambda views, rows: views[0].update(n_labels=1), "validity fields only"),
+        (lambda views, rows: rows[0].update(support=0.4), "validity fields only"),
+        (lambda views, rows: rows[0].update(label_10pct=True), "validity fields only"),
+        (lambda views, rows: rows[0].update(valid_transform="True"), "must be boolean"),
+        (lambda views, rows: rows[0].update(candidate_index0=5), "inconsistent proposal key"),
+        (lambda views, rows: rows.extend(_rows(_view(9, 1))), "not on a listed admitted view"),
+        (lambda views, rows: views.append(_view(1, 0, scene=("gear", 2))), "unplanned scene"),
     ],
 )
-def test_selection_accepts_inventory_and_validity_only(change, message) -> None:
+def test_incomplete_or_unexpected_inventory_is_rejected(change, message) -> None:
+    views = [_view(3, 3)]
+    rows = _rows(views[0])
+    change(views, rows)
     with pytest.raises(ValueError, match=message):
-        select_parity_sample([{**_row(3, 0), **change}], planned_scenes=[SCENE])
+        select_parity_sample(views, rows, planned_scenes=[SCENE])
 
 
-def test_selection_is_limited_to_planned_scenes() -> None:
-    with pytest.raises(ValueError, match="unplanned scene"):
-        select_parity_sample([_row(1, 0, scene=("gear", 2))], planned_scenes=[SCENE])
-    with pytest.raises(ValueError, match="contain duplicates"):
-        select_parity_sample([], planned_scenes=[SCENE, SCENE])
+def test_plan_covers_every_target_scene_once() -> None:
     planned = planned_target_scenes(packaged_specification())
     assert len(planned) == 45
     assert list(dict.fromkeys(category for category, _ in planned)) == list(TRANSFER_TARGETS)
+    selection = _select(*(_view(1, 9, scene=scene) for scene in planned), planned=planned)
+    assert len(selection["candidate_keys"]) == 135
+    with pytest.raises(ValueError, match="contain duplicates"):
+        select_parity_sample([], [], planned_scenes=[SCENE, SCENE])
 
 
-def test_empty_scene_is_recorded_and_an_empty_category_blocks() -> None:
-    planned = [("gear", 1), ("gear", 2), ("eye_bolt", 1)]
-    selection = select_parity_sample([_row(1, 0)], planned_scenes=planned)
-    assert selection["empty_scenes"] == ["gear|2", "eye_bolt|1"]
+def test_category_without_a_checkable_proposal_blocks() -> None:
+    planned = [("gear", 1), ("eye_bolt", 1)]
+    selection = _select(_view(1, 1), _view(1, 0, scene=("eye_bolt", 1)), planned=planned)
     assert selection["blocked_categories"] == ["eye_bolt"]
     result = summarize_parity(selection, _comparisons(selection))
-    assert not result["passed"]
     assert result["problems"] == ["a planned category has no checkable proposal"]
-    nothing = select_parity_sample([], planned_scenes=[SCENE])
-    assert not summarize_parity(nothing, [])["passed"]
+    assert not summarize_parity(_select(_view(1, 0)), [])["passed"]
 
 
 def _render(*, x_mm: float = 0.0) -> tuple[DepthMap, RenderResult]:
@@ -187,6 +227,37 @@ def test_deliberate_differences_are_detected() -> None:
         assert result["first_divergence"]["check"] == check
 
 
+def test_layout_mismatch_is_reported_before_any_downstream_step(monkeypatch) -> None:
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("incompatible arrays reached a downstream step")
+
+    for name in ("compare_renders", "compare_downstream", "_same_crop"):
+        monkeypatch.setattr(renderer_parity, name, refuse)
+    measured, reference = _render()
+    cropped = _altered(
+        reference, depth_mm=reference.depth_mm[:-1], silhouette=reference.silhouette[:-1]
+    )
+    narrow = _altered(reference, depth_mm=reference.depth_mm.astype(np.float32))
+    for candidate, check, values in (
+        (cropped, "shape", ([32, 32], [31, 32])),
+        (narrow, "dtype", ("float64", "float32")),
+    ):
+        result = compare_proposal(
+            "k", measured=measured, reference=reference, candidate=candidate
+        )
+        first = result["first_divergence"]
+        assert not result["matched"] and first["check"] == check
+        assert (first["reference"]["depth"], first["candidate"]["depth"]) == values
+
+
+def test_comparison_that_skipped_a_check_cannot_pass() -> None:
+    selection = _select(_view(1, 1))
+    comparisons = _comparisons(selection)
+    del comparisons[0]["checks"]["signed tensor"]
+    result = summarize_parity(selection, comparisons)
+    assert not result["passed"] and result["n_matched"] == 0
+
+
 def test_undefined_values_must_be_undefined_for_both() -> None:
     measured, visible = _render()
     _measured, off_image = _render(x_mm=500.0)
@@ -201,7 +272,7 @@ def test_undefined_values_must_be_undefined_for_both() -> None:
 
 
 def test_result_requires_every_bound_key_and_no_mismatch() -> None:
-    selection = select_parity_sample([_row(1, i) for i in range(5)], planned_scenes=[SCENE])
+    selection = _select(_view(1, 5))
     keys = selection["candidate_keys"]
     comparisons = _comparisons(selection)
     result = summarize_parity(selection, comparisons)

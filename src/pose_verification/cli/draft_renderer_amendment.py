@@ -7,8 +7,9 @@ import json
 from pathlib import Path
 import sys
 
-from pose_verification.protocol.renderer_amendment import build_draft, build_problems, check_draft
+from pose_verification.protocol.renderer_amendment import build_draft, check_draft
 from pose_verification.protocol.specification import load_specification
+from pose_verification.rendering.qualification import build_problems
 
 
 def _parser() -> argparse.ArgumentParser:

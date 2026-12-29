@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import copy
 import json
 import os
 from pathlib import Path
@@ -12,10 +13,12 @@ import sys
 import numpy as np
 from PIL import Image
 
+from pose_verification.datasets.archives import sha256_file
 from pose_verification.geometry.camera import CameraIntrinsics
 from pose_verification.geometry.mesh import TriangleMesh
 from pose_verification.geometry.transforms import object_to_camera
 from pose_verification.evaluation import run_guard
+from pose_verification.rendering import qualification
 from pose_verification.rendering.depth import render_depth
 
 INTRINSICS = CameraIntrinsics(
@@ -285,3 +288,47 @@ def write_stl(path: Path, mesh: TriangleMesh) -> None:
             payload.extend(struct.pack("<3f", *vertex.astype(np.float32)))
         payload.extend(struct.pack("<H", 0))
     path.write_bytes(payload)
+
+
+STAND_IN_HOST = {
+    "system": "Darwin",
+    "machine": "arm64",
+    "translated": False,
+    "chip": "Apple M4",
+    "platform": "macOS-27.2.1-arm64-arm-64bit",
+    "os_build": "synthetic",
+    "python": "3.12.12",
+    "numpy": "synthetic",
+}
+
+
+def install_stand_in_build(folder: Path, monkeypatch) -> dict[str, Path]:
+    """Qualify an unloadable file on a pretended host, for checks that need no real binary."""
+
+    library = folder / "library.bin"
+    library.write_bytes(b"not a loadable library")
+    qualified = copy.deepcopy(qualification.QUALIFICATION)
+    qualified["library_sha256"] = sha256_file(library)
+    build = folder / "build.json"
+    build.write_text(
+        json.dumps(
+            {
+                "architecture": "arm64",
+                "candidate": {
+                    name: qualified["build"][name]
+                    for name in ("compiler", "compiler_version", "flags")
+                },
+                "candidate_library_sha256": qualified["library_sha256"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    qualified["build_record_sha256"] = sha256_file(build)
+    monkeypatch.setattr(qualification, "QUALIFICATION", qualified)
+    monkeypatch.setattr(qualification, "observe_host", lambda: dict(STAND_IN_HOST))
+    local = folder / "local.json"
+    local.write_text(
+        json.dumps({**qualification.expected_record(STAND_IN_HOST), "operator_attestation": None}),
+        encoding="utf-8",
+    )
+    return {"library": library, "build_record": build, "local_record": local}

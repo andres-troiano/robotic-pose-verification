@@ -7,6 +7,7 @@ from pose_verification.thread_limits import THREAD_ENV, apply_thread_limits
 apply_thread_limits()
 
 import argparse
+from collections.abc import Mapping
 import json
 import os
 from pathlib import Path
@@ -25,9 +26,14 @@ from pose_verification.datasets.robi_inventory import (
     development_view_inventory,
     smoke_additional_views,
 )
+from pose_verification.datasets.synthetic_scenes import verify_synthetic_tree
 from pose_verification.evaluation.cache_consume import consume_development_cache
 from pose_verification.evaluation.development import read_csv
-from pose_verification.evaluation.feature_store import assemble_feature_cohort
+from pose_verification.evaluation.feature_store import (
+    assemble_feature_cohort,
+    require_cohort_sources,
+    require_one_renderer,
+)
 from pose_verification.evaluation.label_store import (
     compare_label_rows,
     read_label_rows,
@@ -35,6 +41,7 @@ from pose_verification.evaluation.label_store import (
     write_label_store,
 )
 from pose_verification.evaluation.reconcile_features import (
+    DEVELOPMENT_CENSUS,
     category_counts,
     compare_feature_ledger,
     compare_native_maps,
@@ -43,6 +50,12 @@ from pose_verification.evaluation.reconcile_features import (
     reconcile_census,
 )
 from pose_verification.evaluation.reconstruction_schedule import reconstruct_views
+from pose_verification.evaluation.renderer_dispatch import (
+    PYTHON_IDENTITY,
+    Rehearsal,
+    RendererSelection,
+)
+from pose_verification.evaluation.renderer_rehearsal import PARITY_FILE, require_parity
 from pose_verification.evaluation.run_accounting import (
     carry_recorded_work,
     load_receipts,
@@ -50,10 +63,17 @@ from pose_verification.evaluation.run_accounting import (
     reconstruction_work,
 )
 from pose_verification.evaluation.run_guard import (
+    CANDIDATE_CODE,
+    DOWNSTREAM_CODE,
+    RENDERER_CHECK_CODE,
+    SCHEDULING_CODE,
+    SCIENTIFIC_CODE,
     IdentityError,
     check_disk_space,
+    code_hashes,
     environment_record,
     identity_record,
+    invocation_record,
     ordered_plan,
     require_resume_identity,
     verify_candidate_identities,
@@ -111,7 +131,9 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, rehearsal: Rehearsal | None = None) -> int:
+    """Run the command. ``rehearsal`` is for the synthetic tree and has no command-line flag."""
+
     args = _parser().parse_args(argv)
     apply_thread_limits()
     try:
@@ -121,6 +143,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if args.synthetic and args.scope != "synthetic":
         print("synthetic outputs cannot qualify a real run", file=sys.stderr)
+        return 1
+    if rehearsal is not None and (args.scope != "synthetic" or not args.skip_candidate):
+        print("a rehearsal requires synthetic scope without a candidate observer", file=sys.stderr)
         return 1
     if args.workers < 1 or args.workers > 4:
         print("workers must be between 1 and 4", file=sys.stderr)
@@ -135,14 +160,15 @@ def main(argv: list[str] | None = None) -> int:
         print("progress-every must be positive", file=sys.stderr)
         return 1
     try:
-        return _run(args)
+        return _run(args, rehearsal)
     except (IdentityError, ValueError, OSError, RuntimeError) as exc:
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
 
-def _run(args: argparse.Namespace) -> int:
+def _run(args: argparse.Namespace, rehearsal: Rehearsal | None) -> int:
     started = time.perf_counter()
+    selection = RendererSelection() if rehearsal is None else rehearsal.selection
     workspace = args.workspace.resolve()
     identities = verify_locked_identities(
         workspace=workspace,
@@ -175,6 +201,8 @@ def _run(args: argparse.Namespace) -> int:
     elif output_dir.exists() and any(output_dir.iterdir()):
         raise IdentityError(f"refusing to reuse existing run directory {output_dir}")
 
+    if rehearsal is not None:
+        verify_synthetic_tree(args.root)
     disk = check_disk_space(workspace)
     inventory = listed_feature_inventory(args.root, scope=args.scope)
     plan = ordered_plan([view.view_key for view in inventory], scope=args.scope)
@@ -199,7 +227,8 @@ def _run(args: argparse.Namespace) -> int:
         "smoke_only": bool(args.smoke_only),
         "skip_candidate": bool(args.skip_candidate or library_path is None),
         "camera_policy": CAMERA_POLICY_GRAM,
-        "renderer": "pose_verification.rendering.depth.render_depth",
+        "renderer": selection.identity["implementation"],
+        "renderer_identity": dict(selection.identity),
         "workers": args.workers,
         "candidate": candidate,
         "preflight_dir": None if args.preflight_dir is None else str(args.preflight_dir),
@@ -219,7 +248,14 @@ def _run(args: argparse.Namespace) -> int:
             "historical cache",
             "candidate library",
         ],
-        "code": _code_hashes(workspace),
+        "code": code_hashes(
+            workspace,
+            SCIENTIFIC_CODE
+            + CANDIDATE_CODE
+            + SCHEDULING_CODE
+            + RENDERER_CHECK_CODE
+            + DOWNSTREAM_CODE,
+        ),
         "execution": {
             "workers": args.workers,
             "max_new_views": args.max_new_views,
@@ -244,10 +280,22 @@ def _run(args: argparse.Namespace) -> int:
         stored = json.loads(manifest_path.read_text(encoding="utf-8"))
         require_resume_identity(stored, manifest)
         require_partitioned_labels(output_dir / "labels")
+        published = require_one_renderer(output_dir / "shards", inventory, selection.identity)
+        if selection.compiled and published and not (output_dir / PARITY_FILE).is_file():
+            raise IdentityError("compiled features exist without their parity evidence")
     else:
+        stored = manifest
         output_dir.mkdir(parents=True, exist_ok=True)
         write_json_once(manifest_path, manifest)
         write_json_once(output_dir / "ordered_plan.json", plan)
+    invocations = output_dir / "invocations"
+    invocations.mkdir(exist_ok=True)
+    write_json_once(
+        invocations / f"{len(list(invocations.glob('*.json'))) + 1:04d}.json",
+        invocation_record(
+            workspace=workspace, first_manifest=stored, execution=manifest["execution"]
+        ),
+    )
 
     log_path = output_dir / "progress.log"
     _log(
@@ -268,6 +316,16 @@ def _run(args: argparse.Namespace) -> int:
     shards_dir.mkdir(exist_ok=True)
     if library_path is not None:
         observer_dir.mkdir(exist_ok=True)
+
+    if selection.compiled:
+        require_parity(
+            output_dir / PARITY_FILE,
+            root=args.root,
+            inventory=inventory,
+            meshes=meshes,
+            intrinsics=intrinsics,
+            selection=selection,
+        )
 
     provenance = {
         "library_sha256": candidate.get("library_sha256"),
@@ -302,6 +360,7 @@ def _run(args: argparse.Namespace) -> int:
             log=lambda message: _log(log_path, message),
             progress_every=args.progress_every,
             stop_check=lambda: STOP_REQUEST["reason"],
+            renderer=selection,
         )
     finally:
         _restore_stop_handlers(previous_handlers)
@@ -393,6 +452,7 @@ def _run(args: argparse.Namespace) -> int:
         reconstruct_s=reconstruct_s,
         log_path=log_path,
         telemetry=telemetry,
+        rehearsal=rehearsal,
     )
     status = _status_payload(
         args,
@@ -423,21 +483,25 @@ def _assemble_and_maybe_validate(
     reconstruct_s: float,
     log_path: Path,
     telemetry: RunTelemetry,
+    rehearsal: Rehearsal | None,
 ) -> dict[str, object]:
     telemetry.stage = "assembly"
+    renderer = PYTHON_IDENTITY if rehearsal is None else rehearsal.selection.identity
     cohort_dir = output_dir / "cohort"
     assemble_started = time.perf_counter()
     reused_stages = []
     if (cohort_dir / "cohort_manifest.json").is_file():
         reused_stages.append("cohort_assembly_s")
+        require_cohort_sources(cohort_dir, shards_dir, inventory, renderer)
     else:
         assemble_feature_cohort(
             output_dir=cohort_dir,
             shards_dir=shards_dir,
             inventory=inventory,
+            renderer=renderer,
         )
     assemble_s = time.perf_counter() - assemble_started
-    if args.scope == "synthetic":
+    if args.scope == "synthetic" and rehearsal is None:
         manifest = json.loads((cohort_dir / "cohort_manifest.json").read_text(encoding="utf-8"))
         admitted = list(manifest.get("admitted_view_keys") or [])
         expected = [view.view_key for view in inventory if view.view_key in set(admitted)]
@@ -557,6 +621,7 @@ def _assemble_and_maybe_validate(
         historical_cohort=args.historical_cohort,
         historical_cache=args.historical_cache,
         candidate_enabled=library_path is not None,
+        expected_census=DEVELOPMENT_CENSUS if rehearsal is None else rehearsal.census,
     )
     validation["consumption_matched"] = all(
         item["order_preserved"] and item["unsigned_ok"] for item in directions
@@ -658,6 +723,7 @@ def _validate(
     historical_cohort: Path | None,
     historical_cache: Path | None,
     candidate_enabled: bool,
+    expected_census: Mapping[str, int],
 ) -> dict[str, object]:
     cohort_dir = output_dir / "cohort"
     manifest = json.loads((cohort_dir / "cohort_manifest.json").read_text(encoding="utf-8"))
@@ -680,6 +746,7 @@ def _validate(
         admitted_entries=admitted_entries,
         invalid_admitted=invalid,
         valid_keys=valid,
+        expected=expected_census,
     )
     payload: dict[str, object] = {
         "census": census,
@@ -735,31 +802,6 @@ def _prediction_count(root: Path, view) -> int:
         checker=lambda matrix: check_ppf_transform(matrix, PPF_POLICY_ORIENTED),
     )
     return len(predictions)
-
-
-def _code_hashes(workspace: Path) -> dict[str, str]:
-    relatives = [
-        "src/pose_verification/datasets/inference_view.py",
-        "src/pose_verification/evaluation/isolated_features.py",
-        "src/pose_verification/evaluation/feature_store.py",
-        "src/pose_verification/evaluation/feature_worker.py",
-        "src/pose_verification/evaluation/label_store.py",
-        "src/pose_verification/evaluation/cache_consume.py",
-        "src/pose_verification/evaluation/run_accounting.py",
-        "src/pose_verification/evaluation/run_guard.py",
-        "src/pose_verification/evaluation/reconcile_features.py",
-        "src/pose_verification/evaluation/observer_evidence.py",
-        "src/pose_verification/evaluation/reconstruction_schedule.py",
-        "src/pose_verification/evaluation/run_telemetry.py",
-        "src/pose_verification/rendering/observer.py",
-        "src/pose_verification/cli/reconstruct_features.py",
-        "src/pose_verification/rendering/depth.py",
-        "src/pose_verification/rendering/compiled.py",
-        "src/pose_verification/rendering/compare.py",
-        "src/pose_verification/rendering/triangle_depth.cpp",
-        "src/pose_verification/thread_limits.py",
-    ]
-    return {name: sha256_file(workspace / name) for name in relatives}
 
 
 def _status_payload(args, schedule, *, reconstruct_s: float, status: str, assembled: bool) -> dict:
