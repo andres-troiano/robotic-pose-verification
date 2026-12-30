@@ -7,10 +7,11 @@ import json
 from pathlib import Path
 
 RECORD = Path("src/pose_verification/protocol/issued_lock.json")
-#: The first issued lock of the current version, then the one that replaces it.
+#: The lock of the current version, then those of the replaced versions.
 LOCKS = (
-    Path("artifacts/models/transfer_protocol_v4/lock_manifest.json"),
+    Path("artifacts/models/transfer_protocol_v5/lock_manifest.json"),
     Path("artifacts/models/transfer_protocol_v4_successor/lock_manifest.json"),
+    Path("artifacts/models/transfer_protocol_v4/lock_manifest.json"),
 )
 
 

@@ -342,8 +342,13 @@ def build_compatibility_record(
         "checks": checks,
         "limitation": (
             "the original run hashed its archives, CAD and calibration, not each extracted file; "
-            "the later input check must compare every extracted file with its archive and show "
-            "that none was modified after the run manifest was written, before any scene was read"
+            "the later input check must compare every extracted file with its archive, require "
+            "development and calibration files to be strictly older than the original run manifest, "
+            "and for the five reserved categories of this reviewed historical run require "
+            "modification and change times strictly earlier than its reviewed first-read limit of "
+            "1798500492820703775 ns; it keeps the count of files not older than the manifest and "
+            "cannot prove that equal files with older times were not changed and restored or that "
+            "the clock was not set back"
         ),
         "certifies_gates": False,
         "authorizes_outer_run": False,

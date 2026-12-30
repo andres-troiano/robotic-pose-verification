@@ -26,7 +26,7 @@ from pose_verification.rendering.qualification import DEPTH_SHA256
 
 @pytest.fixture
 def base():
-    return active.packaged_reference_renderer_specification()
+    return active.packaged_preceding_specification()
 
 
 @pytest.fixture
@@ -46,9 +46,9 @@ def test_active_version_changes_only_the_permitted_fields(base, proposed) -> Non
     assert {item["field"]: item["change"] for item in diff} == PERMITTED_CHANGES
     restored = copy.deepcopy(proposed)
     restored["version"] = base["version"]
-    restored["geometry"]["renderer"] = base["geometry"]["renderer"]
-    restored["execution"]["integrity_checks"] = base["execution"]["integrity_checks"]
-    del restored["execution"]["structural_evidence"]
+    restored["execution"]["structural_evidence"]["before_use"] = base["execution"][
+        "structural_evidence"
+    ]["before_use"]
     assert restored == base
     for name in ("isolation", "near_z_mm"):
         assert proposed["geometry"]["renderer"][name] == base["geometry"]["renderer"][name]
@@ -91,7 +91,8 @@ def test_changed_scientific_setting_is_rejected(proposed, field, value) -> None:
 
 def test_integrity_exception_keeps_the_rule_and_is_bounded(base, proposed) -> None:
     checks = proposed["execution"]["integrity_checks"]
-    assert checks["rule"] == base["execution"]["integrity_checks"]
+    assert checks == base["execution"]["integrity_checks"]
+    assert checks["rule"] == base["execution"]["integrity_checks"]["rule"]
     exception = checks["exception"]
     assert exception["max_checks"] == 135 and exception["max_checks_per_scene"] == 3
     assert exception["decided_by"] == ["equality", "coverage"]
@@ -99,26 +100,34 @@ def test_integrity_exception_keeps_the_rule_and_is_bounded(base, proposed) -> No
 
 
 @pytest.mark.parametrize(
-    "field, value",
+    "field, value, message",
     [
-        ("execution.integrity_checks", "any comparison"),
-        ("execution.integrity_checks.rule", "keys only"),
-        ("execution.integrity_checks.exception.max_checks", 136),
-        ("execution.integrity_checks.exception.max_checks_per_scene", 4),
-        ("execution.integrity_checks.exception.excludes", ["labels"]),
-        ("execution.integrity_checks.exception.decided_by", ["equality", "coverage", "speed"]),
-        ("execution.integrity_checks.exception.applies_to", "every reserved check"),
-        ("execution.integrity_checks.second_exception", {}),
-        ("geometry.renderer.qualification.library_sha256", "0" * 64),
-        ("geometry.renderer.qualification.host.chip", "Apple M5"),
-        ("geometry.renderer.reserved_parity.positions", ["0"]),
-        ("geometry.renderer.execution_guard.fallback", "python"),
-        ("execution.structural_evidence", {}),
+        ("execution.integrity_checks", "any comparison", "unrelated change: modified execution.integrity_checks"),
+        ("execution.integrity_checks.rule", "keys only", "unrelated change: modified execution.integrity_checks.rule"),
+        ("execution.integrity_checks.exception.max_checks", 136, "unrelated change: modified execution.integrity_checks.exception.max_checks"),
+        ("execution.integrity_checks.exception.max_checks_per_scene", 4, "unrelated change: modified execution.integrity_checks.exception.max_checks_per_scene"),
+        ("execution.integrity_checks.exception.excludes", ["labels"], "unrelated change: modified execution.integrity_checks.exception.excludes"),
+        ("execution.integrity_checks.exception.decided_by", ["equality", "coverage", "speed"], "unrelated change: modified execution.integrity_checks.exception.decided_by"),
+        ("execution.integrity_checks.exception.applies_to", "every reserved check", "unrelated change: modified execution.integrity_checks.exception.applies_to"),
+        ("execution.integrity_checks.second_exception", {}, "unrelated change: added execution.integrity_checks.second_exception"),
+        ("geometry.renderer.qualification.library_sha256", "0" * 64, "unrelated change: modified geometry.renderer.qualification.library_sha256"),
+        ("geometry.renderer.qualification.host.chip", "Apple M5", "unrelated change: modified geometry.renderer.qualification.host.chip"),
+        ("geometry.renderer.reserved_parity.positions", ["0"], "unrelated change: modified geometry.renderer.reserved_parity.positions"),
+        ("geometry.renderer.execution_guard.fallback", "python", "unrelated change: modified geometry.renderer.execution_guard.fallback"),
+        ("execution.structural_evidence", {}, "unrelated change: removed execution.structural_evidence.before_use"),
+        ("version", 6, "proposed value differs on version"),
+        (
+            "execution.structural_evidence.before_use",
+            "another rule",
+            "proposed value differs on execution.structural_evidence.before_use",
+        ),
     ],
 )
-def test_broader_value_in_a_permitted_field_is_rejected(proposed, field, value) -> None:
+def test_unrelated_or_wrong_value_in_a_permitted_field_is_rejected(
+    proposed, field, value, message
+) -> None:
     _set(proposed, field, value)
-    with pytest.raises(AmendmentError, match=f"proposed value differs on {field}"):
+    with pytest.raises(AmendmentError, match=message):
         require_amendment_scope(proposed)
 
 
@@ -133,7 +142,7 @@ def test_removed_added_and_absent_fields_are_rejected(proposed) -> None:
         require_amendment_scope(added)
     absent = copy.deepcopy(proposed)
     del absent["geometry"]["renderer"]["execution_guard"]
-    with pytest.raises(AmendmentError, match="absent: geometry.renderer.execution_guard"):
+    with pytest.raises(AmendmentError, match="removed geometry.renderer.execution_guard"):
         require_amendment_scope(absent)
 
 
@@ -151,7 +160,14 @@ def test_relabeled_draft_or_base_cannot_become_the_active_version(base, proposed
     draft = _unissued_draft(proposed)
     relabeled = {**draft, "status": "frozen", "unresolved_choices": []}
     for number, payload in enumerate(
-        [draft, relabeled, {**relabeled, "version": 3}, base, {**base, "version": 4}]
+        [
+            draft,
+            relabeled,
+            {**relabeled, "version": 3},
+            base,
+            {**base, "version": 5},
+            {**proposed, "version": 4},
+        ]
     ):
         for check in (active.validate_specification, active.require_frozen, active.bind_settings):
             with pytest.raises(ValueError):

@@ -7,7 +7,7 @@ anchors below describe real files, so generated ones pass only while a test repl
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 from pathlib import Path
@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from pose_verification.datasets.category_plan import TRANSFER
+from pose_verification.datasets.input_receipt import InputAnchors
 from pose_verification.evaluation import preparation_gates, transfer_run
 from pose_verification.evaluation.preparation_gates import PreparedTransfer, derive_prepared_transfer
 from pose_verification.evaluation.renderer_dispatch import (
@@ -34,7 +35,8 @@ from pose_verification.models.spatial_cnn import (
     predict_probabilities,
     state_dict_sha256,
 )
-from pose_verification.protocol import launch
+from pose_verification.protocol import launch, preparation
+from pose_verification.protocol.original_run_timing import measurement_limit
 from pose_verification.protocol.preparation import PreparationEvidence
 from pose_verification.rendering import qualification
 from pose_verification.thread_limits import THREAD_ENV
@@ -49,6 +51,8 @@ from verified_input_fixtures import (
     development_run,
     disguise_as_extracted,
     expected_counts,
+    extract_after_the_manifest,
+    review_generated_run,
     stored_receipt,
     trust_generated_parts,
     write_inputs,
@@ -104,8 +108,14 @@ def replace_run_anchors(patch: pytest.MonkeyPatch) -> None:
         patch.setenv(name, value)
 
 
-def build_transfer_case(folder: Path, patch: pytest.MonkeyPatch, *, native: bool = False) -> TransferCase:
-    """Write inputs, a development run, reserved features and labels on the transfer branch."""
+def build_transfer_case(
+    folder: Path, patch: pytest.MonkeyPatch, *, native: bool = False, extracted_late: bool = False
+) -> TransferCase:
+    """Write inputs, a development run, reserved features and labels on the transfer branch.
+
+    With ``extracted_late`` the reserved files are newer than the generated run manifest,
+    and the production time rule judges them in every step.
+    """
 
     build = _native_build(folder, patch) if native else _stand_in_build(folder, patch)
     trust_generated_parts(patch)
@@ -119,7 +129,8 @@ def build_transfer_case(folder: Path, patch: pytest.MonkeyPatch, *, native: bool
     development_run(folder, select_compiled_renderer(scope="synthetic", **build))
     manifest = folder / "development/run_manifest.json"
     edit_json(manifest, scope="development", evidence_kind="measured", qualifies_real_run=True)
-    receipt = stored_receipt(root, folder / "receipt", TRANSFER_PLAN, compatibility)
+    anchors = _limit_late_files(root, patch, compatibility) if extracted_late else ANCHORS
+    receipt = stored_receipt(root, folder / "receipt", TRANSFER_PLAN, compatibility, anchors)
     launch.planned_input_files.files[0] = receipt.input_check["n_files"]
     selection: RendererSelection = activate_transfer_renderer(identities=identities(), **build)
     common = {
@@ -145,6 +156,20 @@ def build_transfer_case(folder: Path, patch: pytest.MonkeyPatch, *, native: bool
     assert result["status"] == "complete"
     write_reserved_labels(**common, features_dir=folder / "features", output_dir=folder / "labels")
     return TransferCase(folder, common)
+
+
+def _limit_late_files(root: Path, patch: pytest.MonkeyPatch, compatibility: dict) -> InputAnchors:
+    """Review the generated run and let preparation derive its limit again on every call."""
+
+    latest = extract_after_the_manifest(root)
+    anchors = review_generated_run(patch, compatibility, latest + 1)
+
+    def derived(_specification, stored, _geometry) -> InputAnchors:
+        return replace(ANCHORS, measurement=measurement_limit(stored["origin"]))
+
+    patch.setattr(preparation, "recorded_anchors", derived)
+    patch.setattr(preparation, "input_problems", launch.input_problems)
+    return anchors
 
 
 def stand_in_pair(_specification, training, seed, training_tensors, target_tensors) -> dict:

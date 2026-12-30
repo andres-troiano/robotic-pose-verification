@@ -22,7 +22,14 @@ from pose_verification.protocol.freeze import (
     record_bytes,
     unlisted_sources,
 )
-from pose_verification.protocol.specification import SPECIFICATION_FILE, load_specification
+from pose_verification.protocol.specification import (
+    PRECEDING_FINGERPRINT,
+    PRECEDING_VERSION,
+    SPECIFICATION_FILE,
+    VERSION,
+    fingerprint,
+    load_specification,
+)
 from pose_verification.protocol.structural_evidence import (
     UNVERIFIED,
     build_compatibility_record,
@@ -37,6 +44,7 @@ from pose_verification.protocol.succession import (
     read_issued_records,
     require_separate_folders,
     require_succession,
+    require_version_succession,
     succession_record,
 )
 from pose_verification.rendering.qualification import require_qualified_build
@@ -59,6 +67,13 @@ def main(argv: list[str] | None = None) -> int:
     stage.add_argument("--output-dir", type=Path, required=True)
     for command in (issue, replace):
         command.add_argument("--staged-dir", type=Path, required=True)
+    issue.add_argument("--predecessor-dir", type=Path, help="issued records of the preceding version")
+    issue.add_argument("--expected-predecessor", help="SHA-256 of the preceding issued lock")
+    issue.add_argument("--expected-successor", help="SHA-256 of the reviewed lock")
+    issue.add_argument("--history-dir", type=Path, help="private history")
+    issue.add_argument("--reason")
+    for name in ("--library", "--build-record", "--local-record"):
+        issue.add_argument(name, type=Path)
     replace.add_argument("--predecessor-dir", type=Path, required=True, help="issued records")
     replace.add_argument("--expected-predecessor", required=True, help="SHA-256 of the issued lock")
     replace.add_argument("--expected-successor", required=True, help="SHA-256 of the reviewed lock")
@@ -141,11 +156,92 @@ def _stage(args: argparse.Namespace) -> dict[str, object]:
 
 
 def _issue(args: argparse.Namespace) -> dict[str, object]:
+    optional = (
+        args.predecessor_dir,
+        args.expected_predecessor,
+        args.expected_successor,
+        args.history_dir,
+        args.reason,
+        args.library,
+        args.build_record,
+        args.local_record,
+    )
+    if any(value is not None for value in optional):
+        return _issue_version(args)
     pointer = _pointer_path(args.workspace)
     with only_issuer(pointer.parent):
         issuance, lock, record = _verify_staged(args)
         _write_new(pointer, issuance)
     return {"state": "issued", **_summary(args.staged_dir, lock, record)}
+
+
+def _issue_version(args: argparse.Namespace) -> dict[str, object]:
+    """Issue a new specification version over its preserved predecessor."""
+
+    required = {
+        name: getattr(args, name)
+        for name in (
+            "predecessor_dir",
+            "expected_predecessor",
+            "expected_successor",
+            "history_dir",
+            "reason",
+            "library",
+            "build_record",
+            "local_record",
+        )
+    }
+    missing = [name for name, value in required.items() if value is None]
+    if missing:
+        raise ValueError(f"a version issue needs --{missing[0].replace('_', '-')}")
+    names = (LOCK_FILE, GEOMETRY_FILE, COMPATIBILITY_FILE)
+    require_separate_folders(
+        args.workspace / PACKAGE, args.staged_dir, args.predecessor_dir, args.history_dir
+    )
+    pointer = _pointer_path(args.workspace)
+    specification = load_specification(_specification_path(args.workspace))
+    with only_issuer(pointer.parent):
+        predecessor = read_issued_records(args.predecessor_dir, names)
+        successor = read_issued_records(args.staged_dir, names)
+        require_version_succession(
+            predecessor,
+            successor,
+            expected_predecessor=args.expected_predecessor,
+            expected_successor=args.expected_successor,
+            predecessor_version=PRECEDING_VERSION,
+            predecessor_fingerprint=PRECEDING_FINGERPRINT,
+            successor_version=VERSION,
+            successor_fingerprint=fingerprint(specification),
+        )
+        _issuance, lock, compatibility = _verify_staged(args)
+        if any(item["status"] == UNVERIFIED for item in compatibility["checks"]):
+            raise SuccessionError("a structural check of the successor is unverified")
+        renderer = require_qualified_build(
+            library=args.library,
+            build_record=args.build_record,
+            local_record=args.local_record,
+            require_attestation=True,
+        )
+        state = publish_successor(
+            pointer,
+            predecessor,
+            successor,
+            history_dir=args.history_dir,
+            record=succession_record(
+                predecessor, successor, renderer_identity=renderer, reason=args.reason
+            ),
+            recheck=_recheck(args, predecessor, successor, lock),
+        )
+        try:
+            _verify_identities(args)
+        except ValueError as exc:
+            raise SuccessionError(f"the successor is in force but fails its check: {exc}") from exc
+    return {
+        "state": state,
+        "predecessor_lock_sha256": predecessor.lock_sha256,
+        "history_entry": history_name(predecessor, successor),
+        **_summary(args.staged_dir, lock, compatibility),
+    }
 
 
 def _replace(args: argparse.Namespace) -> dict[str, object]:
@@ -174,19 +270,6 @@ def _replace(args: argparse.Namespace) -> dict[str, object]:
             local_record=args.local_record,
             require_attestation=True,
         )
-
-        def recheck() -> None:
-            """Repeat what another process could have changed since the full check."""
-
-            if (
-                read_issued_records(args.predecessor_dir, names) != predecessor
-                or read_issued_records(args.staged_dir, names) != successor
-            ):
-                raise SuccessionError("a protocol record changed during the replacement")
-            _verify_identities(args, issuance_record(lock, successor.lock_sha256))
-            if unlisted_sources(lock, args.workspace):
-                raise SuccessionError("a source was added during the replacement")
-
         state = publish_successor(
             pointer,
             predecessor,
@@ -195,7 +278,7 @@ def _replace(args: argparse.Namespace) -> dict[str, object]:
             record=succession_record(
                 predecessor, successor, renderer_identity=renderer, reason=args.reason
             ),
-            recheck=recheck,
+            recheck=_recheck(args, predecessor, successor, lock),
         )
         try:
             _verify_identities(args)
@@ -207,6 +290,24 @@ def _replace(args: argparse.Namespace) -> dict[str, object]:
         "history_entry": history_name(predecessor, successor),
         **_summary(args.staged_dir, lock, compatibility),
     }
+
+
+def _recheck(args: argparse.Namespace, predecessor, successor, lock):
+    """Repeat what another process could have changed since the full check."""
+
+    names = (LOCK_FILE, GEOMETRY_FILE, COMPATIBILITY_FILE)
+
+    def check() -> None:
+        if (
+            read_issued_records(args.predecessor_dir, names) != predecessor
+            or read_issued_records(args.staged_dir, names) != successor
+        ):
+            raise SuccessionError("a protocol record changed during the replacement")
+        _verify_identities(args, issuance_record(lock, successor.lock_sha256))
+        if unlisted_sources(lock, args.workspace):
+            raise SuccessionError("a source was added during the replacement")
+
+    return check
 
 
 def _pointer_path(workspace: Path) -> Path:

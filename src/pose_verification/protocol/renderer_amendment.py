@@ -1,4 +1,4 @@
-"""Permitted differences between the reference-renderer version and the active one."""
+"""Permitted differences between the preceding frozen version and the active one."""
 
 from __future__ import annotations
 
@@ -7,24 +7,14 @@ from collections.abc import Mapping
 from pose_verification.protocol.specification import (
     build_specification,
     canonical_json,
-    packaged_reference_renderer_specification,
+    packaged_preceding_specification,
 )
 
-# Identity of the version itself. A frozen version has the same status and no open choice.
-VERSION_CHANGES = {"version": "modified"}
-# The scientific and execution changes reviewed for the compiled renderer.
-RENDERER_CHANGES = {
-    "geometry.renderer.implementation": "modified",
-    "geometry.renderer.scope": "added",
-    "geometry.renderer.reference": "added",
-    "geometry.renderer.qualification": "added",
-    "geometry.renderer.execution_guard": "added",
-    "geometry.renderer.reserved_parity": "added",
-    "execution.integrity_checks": "modified",
+# The reviewed post-freeze correction above the preceding frozen version.
+PERMITTED_CHANGES = {
+    "version": "modified",
+    "execution.structural_evidence.before_use": "modified",
 }
-# The resolved policy for structural checks measured under the preceding version.
-EVIDENCE_CHANGES = {"execution.structural_evidence": "added"}
-PERMITTED_CHANGES = {**VERSION_CHANGES, **RENDERER_CHANGES, **EVIDENCE_CHANGES}
 
 
 class AmendmentError(ValueError):
@@ -51,9 +41,9 @@ def semantic_diff(current: object, proposed: object, path: str = "") -> list[dic
 
 
 def require_amendment_scope(proposed: Mapping[str, object]) -> list[dict[str, object]]:
-    """Return the diff from the base version, or refuse anything but the reviewed changes."""
+    """Return the diff from the preceding version, or refuse anything but the reviewed changes."""
 
-    diff = semantic_diff(packaged_reference_renderer_specification(), proposed)
+    diff = semantic_diff(packaged_preceding_specification(), proposed)
     found = {item["field"]: item["change"] for item in diff}
     unrelated = sorted(name for name in found if found[name] != PERMITTED_CHANGES.get(name))
     if unrelated:

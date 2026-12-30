@@ -28,6 +28,11 @@ UNCHANGED_NOTE = (
     "the specification, design, geometry, structural evidence and dependencies are identical; "
     "receipts, runs and gates of the replaced lock are not valid under the successor"
 )
+VERSION_NOTE = (
+    "the specification version changes for a disclosed post-freeze correction; the predecessor "
+    "record is preserved and receipts, runs and gates of the replaced lock are not valid under "
+    "the successor"
+)
 PUBLICATION_NOTE = (
     "this record is written before the exchange; the successor was issued only if the issued "
     "record or a later history entry names it"
@@ -124,6 +129,39 @@ def require_succession(
         raise SuccessionError("the successor locks the same sources")
 
 
+def require_version_succession(
+    predecessor: IssuedRecords,
+    successor: IssuedRecords,
+    *,
+    expected_predecessor: str,
+    expected_successor: str,
+    predecessor_version: int,
+    predecessor_fingerprint: str,
+    successor_version: int,
+    successor_fingerprint: str,
+) -> None:
+    """Allow a new specification version to be issued over its reviewed predecessor only."""
+
+    if predecessor.lock_sha256 != expected_predecessor:
+        raise SuccessionError("the predecessor directory does not hold the expected lock")
+    if successor.lock_sha256 == predecessor.lock_sha256:
+        raise SuccessionError("a lock cannot replace itself")
+    if successor.lock_sha256 != expected_successor:
+        raise SuccessionError("the staged lock is not the reviewed one")
+    old = predecessor.lock.get("specification") or {}
+    new = successor.lock.get("specification") or {}
+    if (old.get("version"), old.get("fingerprint")) != (
+        predecessor_version,
+        predecessor_fingerprint,
+    ):
+        raise SuccessionError("the predecessor is not the preceding frozen specification")
+    if (new.get("version"), new.get("fingerprint")) != (
+        successor_version,
+        successor_fingerprint,
+    ):
+        raise SuccessionError("the successor is not the active frozen specification")
+
+
 def succession_record(
     predecessor: IssuedRecords,
     successor: IssuedRecords,
@@ -136,6 +174,11 @@ def succession_record(
     if not reason.strip():
         raise SuccessionError("a replacement needs a reason")
     old, new = predecessor.lock["source"], successor.lock["source"]
+    note = (
+        UNCHANGED_NOTE
+        if predecessor.lock.get("specification") == successor.lock.get("specification")
+        else VERSION_NOTE
+    )
     return {
         "schema": SUCCESSION_SCHEMA,
         "specification": dict(successor.lock["specification"]),
@@ -148,7 +191,7 @@ def succession_record(
             "removed": sorted({*old} - {*new}),
         },
         "renderer_identity": dict(renderer_identity),
-        "unchanged": UNCHANGED_NOTE,
+        "unchanged": note,
         "publication": PUBLICATION_NOTE,
         "authorizes_outer_run": False,
     }
@@ -267,6 +310,7 @@ def exchange_pointer(
 def _identity(records: IssuedRecords) -> dict[str, object]:
     return {
         "lock_sha256": records.lock_sha256,
+        "specification": dict(records.lock["specification"]),
         "geometry_record_sha256": records.geometry_sha256,
         "compatibility_record_sha256": records.compatibility_sha256,
         "n_locked_sources": len(records.lock["source"]),

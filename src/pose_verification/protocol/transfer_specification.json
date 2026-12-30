@@ -1,6 +1,6 @@
 {
   "schema": "transfer_comparison",
-  "version": 4,
+  "version": 5,
   "status": "frozen",
   "purpose": "fixed comparison of pose verifiers on held-out part categories",
   "data": {
@@ -1072,7 +1072,7 @@
       ],
       "requires": "a separate compatibility record for this version that verifies the content and coverage of the original evidence and shows, per condition, that its code, settings and criteria are unchanged",
       "original_identity": "original evidence is never edited or renamed and keeps the specification, lock, run and geometry record it was measured under",
-      "before_use": "the current inputs are compared with the original archive, CAD and calibration identities, including every extracted file",
+      "before_use": "the current inputs are compared with the original archive, CAD and calibration identities, including every extracted file; development and calibration files must be strictly older than the original run manifest, while only the five reserved categories of the reviewed historical run may use the reviewed first-read limit of 1798500492820703775 ns, applied strictly to both modification and change times; evidence of any other run keeps the manifest limit for every file",
       "separate_requirement": "additional scene folders are checked apart from the inventory",
       "never_inherited": [
         "isolated_reconstruction",

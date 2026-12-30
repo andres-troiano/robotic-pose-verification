@@ -13,13 +13,16 @@ from pose_verification.protocol.succession import (
     SuccessionError,
     publish_successor,
     require_succession,
+    require_version_succession,
     succession_record,
 )
 
 
-def _records(name: str, source: dict[str, str]) -> IssuedRecords:
+def _records(
+    name: str, source: dict[str, str], *, version: int = 4, fingerprint: str = "f" * 64
+) -> IssuedRecords:
     lock = {
-        "specification": {"path": "s.json", "version": 4, "fingerprint": "f" * 64},
+        "specification": {"path": "s.json", "version": version, "fingerprint": fingerprint},
         "design_sha256": "d" * 64,
         "source": source,
     }
@@ -61,6 +64,36 @@ def test_only_sources_may_differ() -> None:
         _require(NEW, predecessor=_records("c", {"x.py": "1"}))
 
 
+def test_new_specification_version_may_replace_its_reviewed_predecessor_only() -> None:
+    old = _records("a", {"x.py": "1"}, version=4, fingerprint="1" * 64)
+    new = _records("b", {"x.py": "2"}, version=5, fingerprint="2" * 64)
+
+    def require(candidate, predecessor=old, **changes) -> None:
+        require_version_succession(
+            predecessor,
+            candidate,
+            expected_predecessor=old.lock_sha256,
+            expected_successor=new.lock_sha256,
+            predecessor_version=4,
+            predecessor_fingerprint="1" * 64,
+            successor_version=5,
+            successor_fingerprint="2" * 64,
+            **changes,
+        )
+
+    require(new)
+    for candidate, predecessor, message in (
+        (old, old, "cannot replace itself"),
+        (_records("c", {"x.py": "2"}, version=5, fingerprint="2" * 64), old, "not the reviewed one"),
+        (new, _records("c", {"x.py": "1"}, version=4, fingerprint="1" * 64), "expected lock"),
+        (_records("b", {"x.py": "2"}, version=4, fingerprint="2" * 64), old, "not the active"),
+        (_records("b", {"x.py": "2"}, version=5, fingerprint="1" * 64), old, "not the active"),
+        (new, _records("a", {"x.py": "1"}, version=5, fingerprint="2" * 64), "not the preceding"),
+    ):
+        with pytest.raises(SuccessionError, match=message):
+            require(candidate, predecessor)
+
+
 def _record(reason: str = "reviewed") -> dict[str, object]:
     return succession_record(OLD, NEW, renderer_identity={}, reason=reason)
 
@@ -69,7 +102,16 @@ def test_record_names_every_source_difference() -> None:
     record = _record()
     assert record["sources"] == {"changed": ["x.py"], "added": ["w.py"], "removed": ["z.py"]}
     assert record["predecessor"]["n_locked_sources"] == record["successor"]["n_locked_sources"] == 3
+    assert record["predecessor"]["specification"]["version"] == 4
     assert record["authorizes_outer_run"] is False
+
+
+def test_version_record_says_the_specification_changed() -> None:
+    old = _records("a", {"x.py": "1"}, version=4, fingerprint="1" * 64)
+    new = _records("b", {"x.py": "1"}, version=5, fingerprint="2" * 64)
+    record = succession_record(old, new, renderer_identity={}, reason="reviewed correction")
+    assert record["unchanged"] == succession.VERSION_NOTE
+    assert record["successor"]["specification"]["fingerprint"] == "2" * 64
 
 
 @pytest.fixture

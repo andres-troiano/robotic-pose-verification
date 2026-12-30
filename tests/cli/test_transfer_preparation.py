@@ -36,7 +36,7 @@ from verified_input_fixtures import (
 )
 
 WORKSPACE = Path(pose_verification.__file__).resolve().parents[2]
-LOCK = LOCKS[0]
+LOCK = LOCKS[1]
 DESIGN = "internal/project_design.md"
 DEPTH = "Gear/Scene_2/Ensenso/Depth/DEPTH_view_10.png"
 
@@ -184,11 +184,10 @@ def test_current_tree_or_missing_lock_stops_before_the_dataset(root, tmp_path, c
     not (WORKSPACE / LOCK).is_file() or not (WORKSPACE / DESIGN).is_file(),
     reason="the unpublished lock and design are absent",
 )
-def test_first_issued_lock_does_not_start_the_commands_in_this_tree(root, tmp_path, capsys) -> None:
-    """The first lock of this version describes a tree without these commands.
+def test_preceding_lock_does_not_start_the_commands_in_this_tree(root, tmp_path, capsys) -> None:
+    """A lock from the preceding version is refused before any evidence or data is read.
 
-    It is refused while it is in force, because the sources differ, and after a replacement,
-    because the issued record names another lock.
+    It is not the lock named by the issued record for this version.
     """
 
     arguments = _issued_arguments(tmp_path)
