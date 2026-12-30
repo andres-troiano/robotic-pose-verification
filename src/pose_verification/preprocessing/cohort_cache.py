@@ -8,14 +8,14 @@ from pathlib import Path
 import time
 
 from pose_verification.datasets.category_plan import CategoryPlan
-from pose_verification.preprocessing.bundle import build_bundle, load_bundle
+from pose_verification.preprocessing.bundle import build_bundle, load_bundle, selected_views
 from pose_verification.preprocessing.coordinator import execute_plan
-from pose_verification.preprocessing.plan import build_plan
+from pose_verification.preprocessing.plan import BALANCED, adaptive_task_count, build_plan
 from pose_verification.preprocessing.reader import assemble_signed_cache
 from pose_verification.preprocessing.storage import IntegrityError, fingerprint, write_json_once
 
 CACHE_FOLDER = "signed_cache"
-MAX_TASKS = 128
+PREFERRED_TASKS = 128
 MAX_KEYS_PER_TASK = 512
 
 
@@ -59,11 +59,16 @@ def pool_cohort(
     if plan_path.is_file():
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
     else:
-        selected = sum(1 for entry in bundle["ledger"] if entry["selected"])
+        n_tasks = adaptive_task_count(
+            selected_views(bundle),
+            strategy=BALANCED,
+            preferred_tasks=PREFERRED_TASKS,
+            max_keys_per_task=MAX_KEYS_PER_TASK,
+        )
         plan = build_plan(
             bundle,
-            strategy="balanced_proposals",
-            n_tasks=max(1, min(MAX_TASKS, selected)),
+            strategy=BALANCED,
+            n_tasks=n_tasks,
             max_keys_per_task=MAX_KEYS_PER_TASK,
         )
         write_json_once(plan_path, plan)
