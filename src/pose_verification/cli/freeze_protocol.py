@@ -23,8 +23,8 @@ from pose_verification.protocol.freeze import (
     unlisted_sources,
 )
 from pose_verification.protocol.specification import (
-    PRECEDING_FINGERPRINT,
-    PRECEDING_VERSION,
+    CORRECTED_FINGERPRINT,
+    CORRECTED_VERSION,
     SPECIFICATION_FILE,
     VERSION,
     fingerprint,
@@ -208,8 +208,8 @@ def _issue_version(args: argparse.Namespace) -> dict[str, object]:
             successor,
             expected_predecessor=args.expected_predecessor,
             expected_successor=args.expected_successor,
-            predecessor_version=PRECEDING_VERSION,
-            predecessor_fingerprint=PRECEDING_FINGERPRINT,
+            predecessor_version=CORRECTED_VERSION,
+            predecessor_fingerprint=CORRECTED_FINGERPRINT,
             successor_version=VERSION,
             successor_fingerprint=fingerprint(specification),
         )

@@ -1,7 +1,7 @@
 {
   "authorizes_outer_run": false,
-  "lock_sha256": "6e7ba0156052e23c00e83f223d097519cad2200cf978bc85da458cc8a66c3010",
+  "lock_sha256": "f9fa76a5457c1f106d7cb1604bc13e3192a6fbf60e221497ea23f48c80dd42c6",
   "schema": "transfer_lock_issuance",
-  "specification_fingerprint": "93dc58cbcf954f3c8182e88ca9f375dc29afbfda64c6eca0f31cd318dfbb0cf5",
-  "version": 5
+  "specification_fingerprint": "c97ee557d0f1006d8a3699908d1e3979603bbe62cc4552c34f6e5c514501e5b4",
+  "version": 6
 }

@@ -25,6 +25,8 @@ The bundle contains eligible evidence crops, candidate keys, shapes, checksums a
 
 Each task identifier hashes the bundle, its views and keys, the implementation and the preprocessing contract. Run and attempt identifiers are separate and do not affect content.
 
+The cohort pooler starts from its preferred 128-task plan when that whole-view allocation fits the 512-key per-task limit. Larger cohorts deterministically scale the task count using the actual view loads; a single view exceeding 512 keys is refused rather than split.
+
 ## Execution and failure semantics
 
 One worker function serves in-process, local subprocess and remote execution. It streams one tensor at a time into a single array file per batch, writes an index, validates the partition and only then writes a completion marker.

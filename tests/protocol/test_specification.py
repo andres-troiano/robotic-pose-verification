@@ -11,6 +11,7 @@ from pose_verification.protocol.specification import (
     build_specification,
     fingerprint,
     load_specification,
+    packaged_corrected_specification,
     packaged_preceding_specification,
     packaged_previous_specification,
     packaged_specification,
@@ -45,6 +46,7 @@ def test_fingerprint_is_independent_of_formatting(tmp_path) -> None:
         (("version",), 2),
         (("version",), 3),
         (("version",), 4),
+        (("version",), 5),
         (("status",), "draft"),
     ],
 )
@@ -103,6 +105,16 @@ def test_preceding_specification_is_preserved_and_inactive() -> None:
         require_frozen(preceding)
     with pytest.raises(ValueError, match="unsupported specification"):
         validate_specification(preceding)
+
+
+def test_corrected_specification_is_preserved_and_inactive() -> None:
+    corrected = packaged_corrected_specification()
+    assert corrected["version"] == 5
+    assert fingerprint(corrected) == "93dc58cbcf954f3c8182e88ca9f375dc29afbfda64c6eca0f31cd318dfbb0cf5"
+    with pytest.raises(ValueError, match="historical corrected"):
+        require_frozen(corrected)
+    with pytest.raises(ValueError, match="unsupported specification"):
+        validate_specification(corrected)
 
 
 def test_inventory_totals() -> None:

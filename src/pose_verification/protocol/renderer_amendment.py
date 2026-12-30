@@ -7,14 +7,11 @@ from collections.abc import Mapping
 from pose_verification.protocol.specification import (
     build_specification,
     canonical_json,
-    packaged_preceding_specification,
+    packaged_corrected_specification,
 )
 
-# The reviewed post-freeze correction above the preceding frozen version.
-PERMITTED_CHANGES = {
-    "version": "modified",
-    "execution.structural_evidence.before_use": "modified",
-}
+# Version 6 changes only the version identity above corrected version 5.
+PERMITTED_CHANGES = {"version": "modified"}
 
 
 class AmendmentError(ValueError):
@@ -43,7 +40,7 @@ def semantic_diff(current: object, proposed: object, path: str = "") -> list[dic
 def require_amendment_scope(proposed: Mapping[str, object]) -> list[dict[str, object]]:
     """Return the diff from the preceding version, or refuse anything but the reviewed changes."""
 
-    diff = semantic_diff(packaged_preceding_specification(), proposed)
+    diff = semantic_diff(packaged_corrected_specification(), proposed)
     found = {item["field"]: item["change"] for item in diff}
     unrelated = sorted(name for name in found if found[name] != PERMITTED_CHANGES.get(name))
     if unrelated:

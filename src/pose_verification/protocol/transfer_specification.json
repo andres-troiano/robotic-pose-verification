@@ -1,6 +1,6 @@
 {
   "schema": "transfer_comparison",
-  "version": 5,
+  "version": 6,
   "status": "frozen",
   "purpose": "fixed comparison of pose verifiers on held-out part categories",
   "data": {

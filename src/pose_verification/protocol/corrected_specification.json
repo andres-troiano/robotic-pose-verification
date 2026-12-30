@@ -1,0 +1,1136 @@
+{
+  "schema": "transfer_comparison",
+  "version": 5,
+  "status": "frozen",
+  "purpose": "fixed comparison of pose verifiers on held-out part categories",
+  "data": {
+    "dataset": "ROBI",
+    "sensor": "Ensenso",
+    "generator": "PPF",
+    "scenes": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+    ],
+    "cad_archive_sha256": "7b7c2e7ba736de9957db1ad94481b0cf0b631ceb391e5570bbd798f017886d12",
+    "camera_calibration": {
+      "toolkit_revision": "228e67cda9aa49aca3ea03d293948ccad1b06d57",
+      "file": "cam/Ensenso_DEPTH.yml",
+      "sha256": "77e0ff22b95afece583fec3f03471abae14629291bd3f3af5bef20bc5cc95a78"
+    },
+    "categories": {
+      "tube_fitting": {
+        "name": "Tube fitting",
+        "role": "development",
+        "nominal_diameter_mm": 24.5,
+        "primary_tolerance_mm": 2.45,
+        "symmetry": "sixfold_local_y",
+        "inventory": {
+          "scenes": 9,
+          "views": 696,
+          "proposals": 18938,
+          "empty_lists": 0
+        },
+        "cad": {
+          "member": "_CAD_models/Tube_fitting.stl",
+          "sha256": "220158a13d388584bd2b4a74720533fa7bfc95ab3e6acc2dae8b8d8bfccdd3be",
+          "identity": "pinned SHA-256 of the official STL"
+        }
+      },
+      "zigzag": {
+        "name": "Zigzag",
+        "role": "development",
+        "nominal_diameter_mm": 76.2,
+        "primary_tolerance_mm": 7.62,
+        "symmetry": "identity",
+        "inventory": {
+          "scenes": 9,
+          "views": 696,
+          "proposals": 8739,
+          "empty_lists": 2
+        },
+        "cad": {
+          "member": "_CAD_models/Zigzag.stl",
+          "sha256": "db022821ebc7099aaa4f0283073d6eeb2034feac7cff938a05f5cbc206a988f0",
+          "identity": "pinned SHA-256 of the official STL"
+        }
+      },
+      "chrome_screw": {
+        "name": "Chrome screw",
+        "role": "transfer_target",
+        "nominal_diameter_mm": 29.1,
+        "primary_tolerance_mm": 2.91,
+        "symmetry": "axial_shaft_local_z",
+        "inventory": {
+          "scenes": 9,
+          "views": 696,
+          "proposals": 68696,
+          "empty_lists": 0
+        },
+        "cad": {
+          "member": null,
+          "sha256": null,
+          "identity": "official STL member of the pinned CAD archive; member name and SHA-256 are recorded at preflight before any label is computed"
+        }
+      },
+      "din_connector": {
+        "name": "DIN connector",
+        "role": "transfer_target",
+        "nominal_diameter_mm": 32.5,
+        "primary_tolerance_mm": 3.25,
+        "symmetry": "identity",
+        "inventory": {
+          "scenes": 9,
+          "views": 696,
+          "proposals": 47082,
+          "empty_lists": 11
+        },
+        "cad": {
+          "member": null,
+          "sha256": null,
+          "identity": "official STL member of the pinned CAD archive; member name and SHA-256 are recorded at preflight before any label is computed"
+        }
+      },
+      "d_sub_connector": {
+        "name": "D-Sub connector",
+        "role": "transfer_target",
+        "nominal_diameter_mm": 30.2,
+        "primary_tolerance_mm": 3.02,
+        "symmetry": "identity",
+        "inventory": {
+          "scenes": 9,
+          "views": 696,
+          "proposals": 107129,
+          "empty_lists": 0
+        },
+        "cad": {
+          "member": null,
+          "sha256": null,
+          "identity": "official STL member of the pinned CAD archive; member name and SHA-256 are recorded at preflight before any label is computed"
+        }
+      },
+      "eye_bolt": {
+        "name": "Eye bolt",
+        "role": "transfer_target",
+        "nominal_diameter_mm": 47.2,
+        "primary_tolerance_mm": 4.72,
+        "symmetry": "twofold_local_y",
+        "inventory": {
+          "scenes": 9,
+          "views": 696,
+          "proposals": 16425,
+          "empty_lists": 5
+        },
+        "cad": {
+          "member": null,
+          "sha256": null,
+          "identity": "official STL member of the pinned CAD archive; member name and SHA-256 are recorded at preflight before any label is computed"
+        }
+      },
+      "gear": {
+        "name": "Gear",
+        "role": "transfer_target",
+        "nominal_diameter_mm": 36.8,
+        "primary_tolerance_mm": 3.68,
+        "symmetry": "identity",
+        "inventory": {
+          "scenes": 9,
+          "views": 696,
+          "proposals": 11887,
+          "empty_lists": 8
+        },
+        "cad": {
+          "member": null,
+          "sha256": null,
+          "identity": "official STL member of the pinned CAD archive; member name and SHA-256 are recorded at preflight before any label is computed"
+        }
+      }
+    },
+    "prior_exposure": "An earlier audit examined file coverage, transforms and proximity of candidate origins to annotations across all categories."
+  },
+  "folds": {
+    "plan": [
+      {
+        "fold": "chrome_screw",
+        "target": "chrome_screw",
+        "training": [
+          "tube_fitting",
+          "zigzag",
+          "din_connector",
+          "d_sub_connector",
+          "eye_bolt",
+          "gear"
+        ]
+      },
+      {
+        "fold": "din_connector",
+        "target": "din_connector",
+        "training": [
+          "tube_fitting",
+          "zigzag",
+          "chrome_screw",
+          "d_sub_connector",
+          "eye_bolt",
+          "gear"
+        ]
+      },
+      {
+        "fold": "d_sub_connector",
+        "target": "d_sub_connector",
+        "training": [
+          "tube_fitting",
+          "zigzag",
+          "chrome_screw",
+          "din_connector",
+          "eye_bolt",
+          "gear"
+        ]
+      },
+      {
+        "fold": "eye_bolt",
+        "target": "eye_bolt",
+        "training": [
+          "tube_fitting",
+          "zigzag",
+          "chrome_screw",
+          "din_connector",
+          "d_sub_connector",
+          "gear"
+        ]
+      },
+      {
+        "fold": "gear",
+        "target": "gear",
+        "training": [
+          "tube_fitting",
+          "zigzag",
+          "chrome_screw",
+          "din_connector",
+          "d_sub_connector",
+          "eye_bolt"
+        ]
+      }
+    ],
+    "training": "from scratch on the other six categories",
+    "disjointness": "category and physical scene within each fold",
+    "overlap": "training sets overlap across folds"
+  },
+  "geometry": {
+    "units": "millimetres",
+    "frame_convention": "stored annotation and PPF matrices are object-to-world",
+    "object_to_camera": "inverse(camera_pose) @ object_placement",
+    "camera_policy": {
+      "name": "gram",
+      "precision": "float64",
+      "shape": "(4, 4)",
+      "finite": "all entries finite",
+      "homogeneous_atol": 1e-06,
+      "homogeneous_rtol": 1e-05,
+      "homogeneous": "numpy.allclose(row, (0, 0, 0, 1), atol=1e-6) with default rtol=1e-5",
+      "projection": "none",
+      "repair": "none",
+      "orthogonality": "max(abs(R.T @ R - I)) <= 1e-5 with rtol=0",
+      "orthogonal_atol": 1e-05,
+      "orthogonal_rtol": 0.0,
+      "determinant": "det(R) > 0",
+      "unit_determinant_flag": "abs(det(R) - 1) > 1e-5 is diagnostic only",
+      "inverse": "transpose after the Gram camera check"
+    },
+    "ppf_policy": {
+      "name": "oriented",
+      "precision": "float64",
+      "shape": "(4, 4)",
+      "finite": "all entries finite",
+      "homogeneous_atol": 1e-06,
+      "homogeneous_rtol": 1e-05,
+      "homogeneous": "numpy.allclose(row, (0, 0, 0, 1), atol=1e-6) with default rtol=1e-5",
+      "projection": "none",
+      "repair": "none",
+      "orthogonality": "max(abs(R.T @ R - I)) <= 1e-5 with rtol=0",
+      "orthogonal_atol": 1e-05,
+      "orthogonal_rtol": 0.0,
+      "determinant": "det(R) > 0",
+      "unit_determinant_flag": "abs(det(R) - 1) > 1e-5 is diagnostic only"
+    },
+    "annotation_policy": {
+      "name": "strict",
+      "precision": "float64",
+      "shape": "(4, 4)",
+      "finite": "all entries finite",
+      "homogeneous_atol": 1e-06,
+      "homogeneous_rtol": 1e-05,
+      "homogeneous": "numpy.allclose(row, (0, 0, 0, 1), atol=1e-6) with default rtol=1e-5",
+      "projection": "none",
+      "repair": "none",
+      "orthogonality": "numpy.allclose(R.T @ R, I, atol=1e-5) with default rtol=1e-5",
+      "orthogonal_atol": 1e-05,
+      "orthogonal_rtol": 1e-05,
+      "determinant": "abs(det(R) - 1) <= 1e-5",
+      "determinant_atol": 1e-05,
+      "unit_determinant_flag": "abs(det(R) - 1) > 1e-5"
+    },
+    "generic_inverse_policy": "strict",
+    "camera_inversion": "R_inv = R.T; t_inv = -R.T @ t; no matrix inverse and no SO(3) projection",
+    "depth": {
+      "depth_unit_mm": 0.03125,
+      "missing_value": 0,
+      "finite_required": true,
+      "image_size": [
+        1280,
+        1024
+      ]
+    },
+    "mesh": "binary STL; vertices merged after rounding to 6 decimals, keeping the first occurrence",
+    "renderer": {
+      "implementation": "pose_verification.rendering.compiled.render_depth_compiled",
+      "scope": "valid proposals of isolated reconstruction in development and reserved categories; the joint alignment check stays on the reference",
+      "reference": {
+        "implementation": "pose_verification.rendering.depth.render_depth",
+        "sha256": "60c2d98b384a8cee5b1f9ae420716c1a52f63c20cc6ce9614a569bd5648f2d42"
+      },
+      "qualification": {
+        "source": {
+          "file": "rendering/triangle_depth.cpp",
+          "sha256": "f41d5d356121f8b541d0e782ff6a1c9794a71a697bc31b27343a6b5c82251041"
+        },
+        "binding": {
+          "file": "rendering/compiled.py",
+          "sha256": "b3a2bbf0a4c171065f495d721be11404ee290c9a8c56065a9cd169e8db26677b"
+        },
+        "library_sha256": "8a91475e5be8e124ae0a27a7555a4dc68d5714684a41ab66f6ffa536780a9932",
+        "build_record_sha256": "052a67084b82f34d6a5fc3f52b1df1e1942d490c6281fd891317fc5e0847efa7",
+        "build": {
+          "compiler": "clang++",
+          "compiler_version": [
+            "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+            "Target: arm64-apple-darwin27.2.0",
+            "Thread model: posix"
+          ],
+          "flags": [
+            "-std=c++17",
+            "-O2",
+            "-fPIC",
+            "-fno-fast-math",
+            "-ffp-contract=off",
+            "-dynamiclib"
+          ],
+          "architecture": "arm64"
+        },
+        "host": {
+          "system": "Darwin",
+          "machine": "arm64",
+          "translated": false,
+          "chip": "Apple M4",
+          "platform": "macOS-27.2.1-arm64-arm-64bit",
+          "python": "3.12.12"
+        },
+        "evidence": {
+          "pilot_manifest_sha256": "72b49662d20f04ae0d0247bb96eeab42c44e0acab7f2b3edcbbb66ae083cba5e",
+          "pilot_binding_sha256": "0b6f858ad142b45067a192639594bc5559a252514aeb090068fde15d74c49ccd",
+          "development_manifest_sha256": "a541722080cbf14c9a5ea1e795a87abba0097c1ccc940e67bcc50b1071d719f9",
+          "development_validation_sha256": "913972133177c451dd060fcc04e8198009520df4e9c35ed9a6ed4b410a1209df",
+          "development_comparisons": 27580,
+          "source_link": "The build record names the source by path, without its hash, and does not prove which source produced the library. The pilot manifest links the source and the library by observation: it recorded both hashes together after the build."
+        },
+        "replacement": "another build, including a rebuild from the same source, needs a new build record that contains the source hash and its own synthetic and full development qualification",
+        "other_hosts": "each needs a separate qualification; an architecture name is not sufficient"
+      },
+      "execution_guard": {
+        "check": "scope, source, binding, library, build record, reference, host and the local qualification record are verified before the library is loaded or output is written; a missing or different value stops the run",
+        "library_load": "each process loads exactly the bytes it hashed",
+        "operator_attestation": "required before activation, because the original records do not identify the machine",
+        "compilation": "never implicit",
+        "fallback": "none; no renderer is substituted for a run, category, view or proposal",
+        "resume": "only with the same specification fingerprint and renderer qualification",
+        "reference_runs": "the Python renderer runs under its own specification and run identity",
+        "development_features": "fresh outputs of the configured renderer for both development categories; features produced under an earlier specification are read-only comparison references, with no relabeling, reuse bridge or mixing",
+        "comparison_records": "never enter features, labels, fitting, predictions or decisions"
+      },
+      "reserved_parity": {
+        "timing": "after separate authorization, before any reserved feature is published and before any model is fitted",
+        "population": "valid proposals on admitted views of every planned reserved scene",
+        "order": "canonical inventory order, which is the order of each scene's view list, then zero-based proposal index; view numbers are never sorted",
+        "positions": [
+          "0",
+          "floor((n - 1) / 2)",
+          "n - 1"
+        ],
+        "repeated_positions": "kept once",
+        "max_checks_per_scene": 3,
+        "selection_inputs": {
+          "views": [
+            "view_key",
+            "view_status",
+            "n_proposals"
+          ],
+          "proposals": [
+            "candidate_key",
+            "view_key",
+            "candidate_index0",
+            "valid_transform",
+            "transform_reasons"
+          ]
+        },
+        "binding": "the ordered keys and the ordered valid inventory are hashed before rendering",
+        "empty_scene": "recorded with no key only if its admitted views were read and counted",
+        "missing_scene": "a planned scene without a listed or admitted view stops the run",
+        "category_without_key": "blocks the run",
+        "exact": [
+          "shape",
+          "dtype",
+          "silhouette",
+          "background",
+          "depth",
+          "skipped triangles",
+          "native classes",
+          "support",
+          "neighbouring agreement bands",
+          "fractions",
+          "eligibility",
+          "crop",
+          "signed tensor"
+        ],
+        "undefined_values": "undefined for one renderer only if undefined for both",
+        "failure": "a mismatch, a missing comparison or an unresolved boundary stops the run before publication or training; the evidence is kept and returned for review",
+        "prohibited": [
+          "timing comparison",
+          "tuning or threshold adjustment",
+          "method selection",
+          "outcome review",
+          "automatic change of renderer"
+        ],
+        "interpretation": "a passing sample does not prove equivalence for every reserved proposal"
+      },
+      "isolation": "each candidate is rendered alone",
+      "near_z_mm": 1e-06
+    },
+    "evidence": {
+      "residual": "measured_depth - rendered_depth",
+      "agreement_band_mm": 2.0,
+      "agreement": "valid and abs(residual) <= band",
+      "nearer": "valid and residual < -band",
+      "farther": "valid and residual > band",
+      "missing": "silhouette pixel without a usable return",
+      "support": "agreement / silhouette_pixels",
+      "cache_schema": "evidence_cache_v1",
+      "codes": {
+        "exterior": 0,
+        "agreement": 1,
+        "nearer": 2,
+        "farther": 3,
+        "missing": 4
+      }
+    },
+    "alignment_check": "verify_object_to_world_convention with the inverted-object control on one deterministic view per scene before fitting; failure blocks the run",
+    "alignment_check_view": "the lowest listed view identifier admitted by the camera policy in each scene",
+    "reconstruction_diagnostics": "lean"
+  },
+  "symmetry": {
+    "procedure_id": "reserved_symmetry_measurement",
+    "units": "millimetres",
+    "precision": "float64",
+    "rotation": "rotation_about_axis with translation c - R c; identity is exact",
+    "composition": "compose the object-frame symmetry with the annotation on the right",
+    "tube_fitting_transform_fingerprint": "98bab81a00105626e99a00a048b81523840d211bddfa3f4378d2aa8cade861df",
+    "conventions": {
+      "identity": {
+        "order": 1
+      },
+      "sixfold_local_y": {
+        "order": 6,
+        "direction": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "point_mm": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "development_fingerprint": "98bab81a00105626e99a00a048b81523840d211bddfa3f4378d2aa8cade861df"
+      },
+      "twofold_local_y": {
+        "order": 2,
+        "direction": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "offset_rule": "estimate the transverse axis location from CAD section extrema; do not snap a small offset to the origin",
+        "axis_point": "componentwise median of usable section midpoints, axial coordinate 0"
+      },
+      "axial_shaft_local_z": {
+        "nominal_direction": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "axis_fit": "select a stable cylindrical shaft interval from 99 interior planes perpendicular to local Z and take the componentwise median of the fitted circle centres",
+        "r_max": "maximum perpendicular distance from every CAD vertex to the chosen line, including the head",
+        "max_displacement_to_nearest_sample_mm": 0.05,
+        "discretization": "n = axial_sample_count(r_max, 0.05), the smallest n with 2 r_max sin(pi / (2 n)) <= 0.05 mm; sample 2 pi k / n from zero without duplicating the endpoint",
+        "continuous_gap": "for rigid annotations the continuous optimum lies between max(0, e_n - b(n)) and e_n; scale b(n) by max(1, maximum spectral norm of accepted annotation linear parts) without modifying them",
+        "borderline": "check every inclusive cutoff independently; a coarse success is definitive; if t < e_n <= t + bound for any cutoff, refine",
+        "refinement_factor": 10,
+        "refinement": "recompute on the nested 10n grid over all instances, retaining the coarse angles; use the finest evaluated minimum for every cutoff",
+        "unresolved_continuous": "if e_10n remains above a cutoff within the refined bound, keep the inclusive 10n discrete label and flag it as unresolved relative to continuous rotation; do not claim exact continuous labels"
+      }
+    },
+    "discrete_offset": {
+      "planes": 99,
+      "schedule": "interior planes at j/100 of the axial extent, j=1,...,99",
+      "section_centre": "for each usable nondegenerate section, midpoint of min and max in each transverse coordinate over all section segments",
+      "aggregate": "componentwise median across usable sections; not an average of mesh vertices",
+      "axial_coordinate_mm": 0.0,
+      "snap_small_offsets_to_origin": false,
+      "diagnostics": [
+        "section count",
+        "spread",
+        "axial trend",
+        "displacement from the origin",
+        "residual RMS"
+      ]
+    },
+    "shaft_measurement": {
+      "planes": 99,
+      "contour": "largest-area closed exterior contour per usable plane",
+      "arc_samples": 256,
+      "circle_fit": "deterministic least-squares circle with free centre and radius",
+      "quality": "normalized radial RMS, not the algebraic objective",
+      "reject": "degenerate contours and nonpositive radii",
+      "run_length": 10,
+      "relative_rms_max": 0.02,
+      "radius_relative_max": 0.03,
+      "selection": "longest qualifying contiguous interval; ties break by smaller median radius, then lower median relative RMS, then smaller first plane index",
+      "axis_point": "componentwise median of selected circle centres, with local Z",
+      "tilt": "fit transverse centre versus Z as a diagnostic; do not tilt the axis",
+      "drift_flag_mm": 0.05,
+      "tip_plane_margin": 5,
+      "head_radius_ratio": 1.25,
+      "headed_terminal_resolution": {
+        "scope": "headed Chrome screw category only; not a general classifier for mechanical parts",
+        "axis_estimator": "retain the full-profile shaft axis; the interior fit is corroboration only",
+        "applies_when": "the original full-profile winner fails only the terminal-margin check, touches exactly one terminal band, and passes every other version 2 requirement",
+        "reject": [
+          "a cylinder spanning both terminal bands",
+          "a short tip whose interior intersection is shorter than the minimum run",
+          "a tilted interval that fails the drift gate",
+          "unresolved head or shaft ambiguity"
+        ],
+        "head_evidence": "a separate qualifying maximal full-profile run, wholly disjoint from the shaft, reaching the opposite terminal band, meeting the existing cylinder quality and length conditions",
+        "head_radius": "the lower edge of the head 3 percent median-radius band must exceed the upper edge of the shaft 3 percent band",
+        "head_uniqueness": "the head must be the unique unambiguous larger physical feature; overlapping windows of the same feature are collapsed deterministically; a subwindow of the shaft is never counted as a head",
+        "review": "flag competing plausible features or unresolved coaxiality; record the separation between the head and shaft centres; the head does not replace the shaft estimator",
+        "coaxiality_flag_mm": 0.05,
+        "interior_corroboration": "enumerate eligible windows over the original interior planes 6-94, recompute every eligibility test including interval median, head and drift checks; the unique interior winner must be the interior intersection of the original shaft and pass those checks",
+        "axis_and_grid_match": "the full-profile and interior fits must reproduce the same axis and grids under the existing deterministic numerical conventions, including the locked 1e-9 mm point tolerance; any discrepancy withholds automatic certification",
+        "record": "store the original terminal-margin flag and all supporting checks so the decision can be recomputed; bind the record to the specification fingerprint and CAD identity"
+      },
+      "numerical_status": "project conventions, not claimed sensor accuracy"
+    },
+    "engineering": {
+      "plane_hit": "a vertex on the plane is an intersection; a triangle coplanar with the plane contributes its three edges; a single isolated hit is ignored",
+      "point_merge_atol_mm": 1e-09,
+      "on_plane_atol_mm": 1e-12,
+      "extent_atol_mm": 1e-09,
+      "degenerate_section": "fewer than two unique points or both transverse extents at most 1e-9 mm",
+      "closed_contour": "chain segments by endpoint proximity; reject open chains, fewer than 8 vertices, nonpositive perimeter or area at most 1e-12 mm^2",
+      "circle_initialization": "Kasa algebraic fit followed by 12 Gauss-Newton radial steps",
+      "median": "numpy.median; an even count averages the two central values",
+      "unusable_plane_breaks_run": true,
+      "surface_rng": "numpy.random.Generator(numpy.random.PCG64(seed))",
+      "surface_sample": "area-uniform triangle sampling with the folded-square barycentric map",
+      "symmetric_surface_distance": "median of the concatenated forward and backward point-to-triangle distances",
+      "axis_tie_atol_mm": 1e-09,
+      "plausible_runner_up_mm": 0.05,
+      "eye_bolt_surface_median_review_mm": 0.25,
+      "gear_angles_deg": [
+        30.0,
+        60.0,
+        90.0,
+        120.0,
+        150.0,
+        180.0,
+        210.0,
+        240.0,
+        270.0,
+        300.0,
+        330.0
+      ],
+      "pruning": "optional exact angular-block pruning lower-bounds a candidate by the representative displacement minus the maximum point motion, clamped at zero, with a 1e-9 mm floating-point margin; prune only when the bound cannot improve the incumbent",
+      "hull_shortcut": "a convex-hull shortcut may be used only after matching the full mesh on a sample; the full-vertex calculation remains the reference"
+    },
+    "axis_validation": {
+      "sample_count": 4096,
+      "primary_seed": 20261228,
+      "check_seed": 20261229,
+      "surface_check": "deterministic area-uniform samples and bidirectional point-to-triangle distances; reuse the same points across candidate axes",
+      "requirement": "verify the axis line and its offset against the recorded CAD version before labels are frozen; a frozen procedure is distinct from a certified geometry instance",
+      "legacy_development_sample": 512
+    },
+    "gear_sensitivity": {
+      "label": "gear_twelvefold_10pct",
+      "order": 12,
+      "primary_symmetry": "identity for all primary labels and training",
+      "use": "separate fixed-score ranking diagnostic on Gear only",
+      "axis_rule": "compare local X, Y and Z lines with measured offsets; score the eleven nonidentity multiples of 30 degrees; minimize the median over angles of the symmetric median surface distance",
+      "review": "require geometry review on a tie, unstable axis or multiple plausible axes",
+      "interpretation": "intentionally approximate Gear symmetry sensitivity; never evidence of exact C12 symmetry; preserve the known asymmetric feature"
+    },
+    "geometry_certification": {
+      "schema": "geometry_instance_certification",
+      "binds": [
+        "CAD hashes",
+        "units",
+        "measurement parameters",
+        "axis transforms",
+        "grid sizes",
+        "specification fingerprint"
+      ],
+      "synthetic_evidence": "may exercise the evaluator and cannot authorize an outer run"
+    }
+  },
+  "labels": {
+    "displacement": "min over annotations and symmetries of the max corresponding-vertex distance",
+    "vertices": "all merged CAD vertices; a convex-hull shortcut is allowed only after matching the full mesh on a sample",
+    "match_tie_atol_mm": 1e-09,
+    "annotations": "all annotated placements",
+    "inclusive": true,
+    "primary": "10pct",
+    "tolerances": [
+      {
+        "name": "2mm",
+        "kind": "absolute_mm",
+        "value": 2.0
+      },
+      {
+        "name": "5pct",
+        "kind": "diameter_fraction",
+        "value": 0.05
+      },
+      {
+        "name": "10pct",
+        "kind": "diameter_fraction",
+        "value": 0.1
+      },
+      {
+        "name": "15pct",
+        "kind": "diameter_fraction",
+        "value": 0.15
+      }
+    ],
+    "sensitivities": [
+      "5pct",
+      "15pct",
+      "2mm"
+    ],
+    "sensitivity_use": "fixed scores and winners; ranking diagnostics only, without calibration claims"
+  },
+  "ledger": {
+    "view_key": "category|scene|sensor|generator|view",
+    "candidate_key": "view_key|zero_based_source_index",
+    "view_inventory": "every view listed in each scene list.txt",
+    "physical_scene": "category|scene; discovered shared arrangements form one group",
+    "duplicate_proposals": "retained; exact duplicate float64 transforms within a view are counted",
+    "expected_exclusions": {
+      "invalid_camera": "view excluded and recorded in the exclusion ledger",
+      "invalid_proposal": "row retained with reasons and undefined scores; excluded from ranking, fitting, candidate weights and availability"
+    },
+    "unexpected_failures": [
+      "missing, empty, corrupt or unreadable input",
+      "inventory counts that differ from the recorded census",
+      "duplicate or missing keys",
+      "invalid or empty annotation table",
+      "non-numeric pose ordering",
+      "missing evidence map for a valid on-image proposal",
+      "a category or scene without admitted views"
+    ],
+    "failure_behavior": "stop the run until reconciled; failures never shrink the cohort silently",
+    "off_image": {
+      "score": 0.0,
+      "candidate_evaluation": true,
+      "availability": true,
+      "handoff_eligible": false,
+      "fitting_eligible": false
+    },
+    "zero_valid_returns": "support 0; agreement_given_valid undefined and ineligible for that ranking only",
+    "empty_views": "retained in every view denominator",
+    "all_ineligible_views": "retained in every view denominator and counted separately",
+    "availability": [
+      "all valid proposals",
+      "eligible proposals"
+    ]
+  },
+  "weighting": {
+    "candidate": "equal category, then scene, then contributing view, then candidate",
+    "view": "equal category, then scene, then every admitted view",
+    "fitting": "fitting-eligible candidates of the training categories",
+    "evaluation": "all valid candidates of the target, including off-image proposals",
+    "fold_local": "every normalization and learned transformation uses only the fold's training categories"
+  },
+  "models": {
+    "probability_methods": [
+      "constant",
+      "geometric_support",
+      "fraction_logistic",
+      "signed",
+      "unsigned"
+    ],
+    "decision_methods": [
+      "geometric_support",
+      "fraction_logistic",
+      "signed",
+      "unsigned"
+    ],
+    "exploratory_ranking": {
+      "agreement_given_valid": "agreement / valid returns; ranking only and uncalibrated"
+    },
+    "feature_contract": {
+      "names": [
+        "agreement_fraction",
+        "nearer_fraction",
+        "farther_fraction"
+      ],
+      "omitted_reference": "missing_fraction",
+      "denominator": "silhouette_pixels",
+      "forbidden": [
+        "candidate_key",
+        "view_key",
+        "category",
+        "scene",
+        "cad",
+        "transform",
+        "filename",
+        "label",
+        "rank",
+        "visibility",
+        "other_views",
+        "matched_annotation"
+      ]
+    },
+    "baselines": {
+      "constant": {
+        "kind": "weighted_training_prevalence"
+      },
+      "geometric_support": {
+        "kind": "weighted_nondecreasing_isotonic",
+        "increasing": true,
+        "out_of_bounds": "clip",
+        "ranking_score": "raw_support"
+      },
+      "fraction_logistic": {
+        "kind": "l2_logistic_regression",
+        "C": 1.0,
+        "alpha": 1.0,
+        "l1_ratio": 0.0,
+        "fit_intercept": true,
+        "solver": "lbfgs",
+        "class_weight": null,
+        "weight_normalization": "mean_one",
+        "features": [
+          "agreement_fraction",
+          "nearer_fraction",
+          "farther_fraction"
+        ],
+        "omitted_reference": "missing_fraction",
+        "max_iter": 2000,
+        "tol": 1e-08
+      }
+    },
+    "baseline_details": {
+      "constant_weights": "hierarchical source weights",
+      "geometric_support_weights": "hierarchical source weights",
+      "geometric_support_y_range": [
+        0.0,
+        1.0
+      ],
+      "geometric_support_clipping": "target support clipped to the fitted source range",
+      "fraction_logistic_objective": "mean(pointwise HalfBinomialLoss) + (alpha / sum(sample_weight)) * 0.5 * ||coefficients||_2^2 with an unpenalized intercept",
+      "fraction_logistic_convergence": "non-convergence or reaching max_iter is a failure"
+    },
+    "spatial": {
+      "preprocessing": {
+        "source": "native compact signed evidence restored from verified maps",
+        "crop": "tight bounding box of the rendered in-image silhouette, then a square of side max(height, width) with the silhouette centered; an odd extra padded pixel is placed on the bottom or right",
+        "aspect_ratio": "preserved; the crop is padded with zeros rather than resized",
+        "exterior": "all four channels are zero outside the silhouette",
+        "missing_inside_silhouette": "the missing channel is one and the others are zero",
+        "channels": [
+          "agreement",
+          "nearer",
+          "farther",
+          "missing"
+        ],
+        "dtype": "float32",
+        "mask_before_pooling": true,
+        "pooling": "pixel-area overlap averaging onto 64 x 64, including non-integer scales; pooled values are not thresholded and are not normalized by occupied area",
+        "pixel_band_mm": 2.0,
+        "unsigned": "[agreement, (nearer + farther) / 2, (nearer + farther) / 2, missing]",
+        "pooled_size": 64
+      },
+      "preprocessing_fingerprint": "0e7096bcfb56ea908f83c8dc0f3e434607b0af471769900055bb0eea3e40d8ae",
+      "pooling_check": {
+        "atol": 1e-05,
+        "rtol": 1e-05
+      },
+      "cache_schema": "signed_spatial_cache_v1",
+      "architecture": {
+        "blocks": [
+          {
+            "in_channels": 4,
+            "out_channels": 16,
+            "kernel": 5,
+            "stride": 1,
+            "padding": 2
+          },
+          {
+            "in_channels": 16,
+            "out_channels": 32,
+            "kernel": 3,
+            "stride": 1,
+            "padding": 1
+          },
+          {
+            "in_channels": 32,
+            "out_channels": 64,
+            "kernel": 3,
+            "stride": 1,
+            "padding": 1
+          }
+        ],
+        "activation": "relu",
+        "pooling": "AvgPool2d(2, stride=2)",
+        "head": "global spatial average, then one linear logit",
+        "normalization": null,
+        "dropout": null,
+        "augmentation": null,
+        "pretraining": null,
+        "loss": "BCEWithLogitsLoss(reduction='none')",
+        "probability": "sigmoid of the logit",
+        "ensemble": "arithmetic mean of per-seed sigmoid probabilities"
+      },
+      "trainable_parameters": 24817,
+      "parameter_limit": 250000,
+      "optimizer": {
+        "name": "AdamW",
+        "lr": 0.001,
+        "betas": [
+          0.9,
+          0.999
+        ],
+        "eps": 1e-08,
+        "weight_decay": 0.01,
+        "amsgrad": false
+      },
+      "fitting": {
+        "seeds": [
+          17,
+          29,
+          43
+        ],
+        "batch_size": 128,
+        "epochs": 12,
+        "scheduler": null,
+        "early_stopping": null,
+        "oversampling": false,
+        "weight_normalization": "hierarchical source weights rescaled to global mean one",
+        "batch_loss": "mean of weight times per-example BCE; not renormalized by the batch weight sum",
+        "pair_initialization": "clone the same initial parameter state within each S/U pair",
+        "pair_order": "the same independently generated epoch permutations of source keys",
+        "precision": "float32",
+        "from_scratch": true
+      },
+      "randomness": {
+        "initialization": "torch.manual_seed(seed) followed by default PyTorch layer initialization",
+        "epoch_order": "random.Random(seed).shuffle of lexicographically sorted source keys, once per epoch",
+        "inference_order": "lexicographically sorted target keys in batches of 128"
+      },
+      "execution": {
+        "device": "cpu",
+        "torch_threads": 1,
+        "deterministic_algorithms": true
+      },
+      "ensemble": "arithmetic mean of the three per-seed sigmoid probabilities",
+      "seed_selection": false,
+      "added_calibration": null
+    },
+    "model_selection": null,
+    "hyperparameter_search": null
+  },
+  "evaluation": {
+    "primary": {
+      "metric": "weighted candidate Brier",
+      "contrast": "geometric_support_minus_signed",
+      "aggregate": "equal-category mean over the five transfer targets"
+    },
+    "secondary_contrasts": [
+      "unsigned_minus_signed",
+      "fraction_logistic_minus_signed"
+    ],
+    "operational": {
+      "coverage_target": 0.8,
+      "contrast": "geometric_support_minus_signed",
+      "context": [
+        "fraction_logistic",
+        "unsigned"
+      ],
+      "units": "percentage points",
+      "boundary": "proportional inclusion of the boundary score group",
+      "coverage_tolerance": 1e-15,
+      "unsupported": "risk is null when the target coverage is unattainable; no extrapolation",
+      "aggregate": "equal-category mean only when all five targets are supported"
+    },
+    "decisions": {
+      "ranking": {
+        "geometric_support": "raw_support",
+        "fraction_logistic": "probability",
+        "signed": "probability",
+        "unsigned": "probability"
+      },
+      "threshold_score": "probability for every method",
+      "tie_break": {
+        "seed": 17,
+        "algorithm": "sort eligible candidate keys lexicographically, shuffle with random.Random(seed), rank by descending score then shuffled position"
+      },
+      "policies": [
+        "always_forward",
+        "probability_threshold"
+      ],
+      "probability_threshold": 0.9
+    },
+    "reliability_bin_edges": [
+      0.0,
+      0.1,
+      0.2,
+      0.3,
+      0.4,
+      0.5,
+      0.6,
+      0.7,
+      0.8,
+      0.9,
+      1.0
+    ],
+    "winner_reliability": "view weights of views with a winner, normalized within each bin",
+    "curves": {
+      "risk_coverage_points": 20,
+      "precision_recall": "weighted candidate precision-recall with tied scores grouped"
+    },
+    "candidate_diagnostics": {
+      "top_fraction": 0.1,
+      "false_accepts_per_1000_proposals_threshold": 0.9,
+      "views_with_surviving_correct_candidate_threshold": 0.9
+    },
+    "high_support_slice": {
+      "rule": "geometric_support winner raw support >= cutoff; same views for every method",
+      "cutoff": 0.7,
+      "interpretation": "exploratory ranking slice"
+    },
+    "diagnostic_bins": {
+      "source": "rounded quartiles of development evidence fractions with equal category mass",
+      "edges": {
+        "support": [
+          0.0,
+          0.177,
+          0.366,
+          0.596,
+          1.0
+        ],
+        "missing_fraction": [
+          0.0,
+          0.09,
+          0.173,
+          0.277,
+          1.0
+        ],
+        "nearer_fraction": [
+          0.0,
+          0.044,
+          0.138,
+          0.289,
+          1.0
+        ],
+        "farther_fraction": [
+          0.0,
+          0.08,
+          0.206,
+          0.343,
+          1.0
+        ]
+      },
+      "closure": "left-closed bins; the last bin includes 1.0",
+      "annotation_visibility": {
+        "edges": [
+          0.0,
+          0.1,
+          0.2,
+          0.3,
+          0.4,
+          0.5,
+          0.6,
+          0.7,
+          0.8,
+          0.9,
+          1.0
+        ],
+        "subject": "matched annotation of each candidate",
+        "use": "error analysis only"
+      }
+    },
+    "reporting": [
+      "raw counts and weighted rates",
+      "four outcomes with incorrect handoffs split by availability",
+      "correct handoffs per 1,000 views",
+      "tie frequencies",
+      "empty and all-ineligible views",
+      "per-seed diagnostics",
+      "paired corrections and regressions with S as the challenger"
+    ],
+    "resources": [
+      "hardware and software",
+      "stage wall time",
+      "peak memory",
+      "storage",
+      "inference latency per view"
+    ],
+    "separation": "transfer results are reported apart from development results"
+  },
+  "uncertainty": {
+    "method": "paired scene bootstrap with fixed predictions",
+    "replicates": 5000,
+    "seed": 20261228,
+    "rng": "numpy.random.Generator(numpy.random.PCG64(seed))",
+    "draw_order": "for each replicate, draw for each target in fold order",
+    "sampling": "draw as many physical scenes as observed, with replacement, within each target",
+    "weights": "each draw receives equal scene mass; multiplicity is preserved",
+    "coverage_boundary": "recomputed for each method in each replicate",
+    "interval": {
+      "kind": "percentile",
+      "level": 0.95,
+      "quantile_method": "linear"
+    },
+    "unsupported": "count unsupported replicates and report the paired supported denominator",
+    "leave_one_target_out": "range of the mean after omitting each target",
+    "interpretation": "conditional on the fitted models and the observed part types"
+  },
+  "execution": {
+    "stages": [
+      "preflight",
+      "reconstruction",
+      "fitting_and_scoring",
+      "sealing",
+      "evaluation"
+    ],
+    "training_labels": "only the six training categories of the fold",
+    "target_label_isolation": "target labels are unavailable to preprocessing, fitting, prediction and decisions",
+    "sealing": "all five folds seal predictions, winners and executable decisions before any outcome is computed",
+    "integrity_checks": {
+      "rule": "keys, shapes, finiteness, ranges and hashes only",
+      "exception": {
+        "applies_to": "geometry.renderer.reserved_parity only; the rule holds everywhere else",
+        "allows": "exact comparison of the two renderers on the predeclared sample",
+        "planned_scenes": 45,
+        "max_checks_per_scene": 3,
+        "max_checks": 135,
+        "renderer_choice": "fixed from synthetic and development evidence before any reserved check",
+        "authorization": "a separately authorized run under this version once it is frozen",
+        "decided_by": [
+          "equality",
+          "coverage"
+        ],
+        "excludes": [
+          "labels",
+          "timing",
+          "tuning",
+          "alternative selection",
+          "performance summaries"
+        ],
+        "failure": "stops before publishing features or fitting; no change of renderer",
+        "later_changes": "explicit review and disclosure under execution.post_freeze_corrections"
+      }
+    },
+    "structural_evidence": {
+      "source": {
+        "version": 3,
+        "specification_fingerprint": "a7aaf4a915e387eb991a511348c1dd95e76d2777370d4aa138d1bb3d92727ad5"
+      },
+      "reusable_conditions": [
+        "source_identity",
+        "inventory_reconciliation",
+        "axis_measurement",
+        "screw_sampling",
+        "frame_alignment",
+        "shared_arrangements",
+        "visibility_encoding"
+      ],
+      "requires": "a separate compatibility record for this version that verifies the content and coverage of the original evidence and shows, per condition, that its code, settings and criteria are unchanged",
+      "original_identity": "original evidence is never edited or renamed and keeps the specification, lock, run and geometry record it was measured under",
+      "before_use": "the current inputs are compared with the original archive, CAD and calibration identities, including every extracted file; development and calibration files must be strictly older than the original run manifest, while only the five reserved categories of the reviewed historical run may use the reviewed first-read limit of 1798500492820703775 ns, applied strictly to both modification and change times; evidence of any other run keeps the manifest limit for every file",
+      "separate_requirement": "additional scene folders are checked apart from the inventory",
+      "never_inherited": [
+        "isolated_reconstruction",
+        "bounded_memory_cache",
+        "geometry.renderer.reserved_parity"
+      ],
+      "unverified": "blocks transfer; an earlier pass flag is not evidence for this version"
+    },
+    "restart": "reuse a completed fold or seed only when specification, input and output fingerprints match",
+    "mismatch": "fail without overwriting",
+    "incomplete_output": "discard and recompute the incomplete unit",
+    "failure": "stop; no fold is dropped or replaced",
+    "post_freeze_corrections": "disclose the defect, the affected results and the original fingerprint; issue a new specification version and keep the original outputs",
+    "prohibited": [
+      "pooled development-only model",
+      "target normalization",
+      "cross-fold warm starts",
+      "calibration on the held-out category",
+      "adaptation following outer results"
+    ]
+  },
+  "preflight_conditions": [
+    {
+      "condition": "source_identity",
+      "detail": "Record archive identities and CAD member names and hashes for the transfer targets."
+    },
+    {
+      "condition": "inventory_reconciliation",
+      "detail": "Match listed views, proposals and empty lists to the recorded census."
+    },
+    {
+      "condition": "axis_measurement",
+      "detail": "Measure and record the axis lines and offsets for Eye bolt, Chrome screw and the Gear sensitivity."
+    },
+    {
+      "condition": "screw_sampling",
+      "detail": "Record the fitted shaft axis, maximum radius and resulting angular sample count."
+    },
+    {
+      "condition": "frame_alignment",
+      "detail": "Pass the object-to-world alignment check for every scene."
+    },
+    {
+      "condition": "shared_arrangements",
+      "detail": "Check for shared physical arrangements across categories."
+    },
+    {
+      "condition": "visibility_encoding",
+      "detail": "Confirm that annotation visibility is a fraction in [0, 1] before using the visibility bins."
+    },
+    {
+      "condition": "isolated_reconstruction",
+      "detail": "Store labels apart from model inputs and emit no outcome summaries during reconstruction."
+    },
+    {
+      "condition": "bounded_memory_cache",
+      "detail": "Provide one read-only signed cache by full key with bounded-memory batch loading."
+    }
+  ],
+  "unresolved_choices": []
+}

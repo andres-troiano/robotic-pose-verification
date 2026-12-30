@@ -26,7 +26,7 @@ from pose_verification.rendering.qualification import DEPTH_SHA256
 
 @pytest.fixture
 def base():
-    return active.packaged_preceding_specification()
+    return active.packaged_corrected_specification()
 
 
 @pytest.fixture
@@ -46,9 +46,6 @@ def test_active_version_changes_only_the_permitted_fields(base, proposed) -> Non
     assert {item["field"]: item["change"] for item in diff} == PERMITTED_CHANGES
     restored = copy.deepcopy(proposed)
     restored["version"] = base["version"]
-    restored["execution"]["structural_evidence"]["before_use"] = base["execution"][
-        "structural_evidence"
-    ]["before_use"]
     assert restored == base
     for name in ("isolation", "near_z_mm"):
         assert proposed["geometry"]["renderer"][name] == base["geometry"]["renderer"][name]
@@ -115,11 +112,11 @@ def test_integrity_exception_keeps_the_rule_and_is_bounded(base, proposed) -> No
         ("geometry.renderer.reserved_parity.positions", ["0"], "unrelated change: modified geometry.renderer.reserved_parity.positions"),
         ("geometry.renderer.execution_guard.fallback", "python", "unrelated change: modified geometry.renderer.execution_guard.fallback"),
         ("execution.structural_evidence", {}, "unrelated change: removed execution.structural_evidence.before_use"),
-        ("version", 6, "proposed value differs on version"),
+        ("version", 7, "proposed value differs on version"),
         (
             "execution.structural_evidence.before_use",
             "another rule",
-            "proposed value differs on execution.structural_evidence.before_use",
+            "unrelated change: modified execution.structural_evidence.before_use",
         ),
     ],
 )
@@ -165,7 +162,7 @@ def test_relabeled_draft_or_base_cannot_become_the_active_version(base, proposed
             relabeled,
             {**relabeled, "version": 3},
             base,
-            {**base, "version": 5},
+            {**proposed, "version": 5},
             {**proposed, "version": 4},
         ]
     ):

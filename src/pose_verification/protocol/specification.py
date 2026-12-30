@@ -70,20 +70,23 @@ from pose_verification.rendering.depth import NEAR_Z_MM
 from pose_verification.rendering.qualification import DEPTH_SHA256, QUALIFICATION
 
 SCHEMA = "transfer_comparison"
-VERSION = 5
+VERSION = 6
 SPECIFICATION_FILE = "transfer_specification.json"
 DRAFT_SPECIFICATION_FILE = "draft_specification.json"
 PREVIOUS_SPECIFICATION_FILE = "previous_specification.json"
 REFERENCE_RENDERER_SPECIFICATION_FILE = "reference_renderer_specification.json"
 PRECEDING_SPECIFICATION_FILE = "preceding_specification.json"
+CORRECTED_SPECIFICATION_FILE = "corrected_specification.json"
 DRAFT_FINGERPRINT = "a8559f7ed3eb59534e77ba990bda4de2d6bbd13e530817adf9e64c9be56e0ac6"
 PREVIOUS_FINGERPRINT = "dc864452783b778b4dff5fcc5fe993c1f71860a8896d2214ec92b77cd04fcd94"
 REFERENCE_RENDERER_FINGERPRINT = "a7aaf4a915e387eb991a511348c1dd95e76d2777370d4aa138d1bb3d92727ad5"
 PRECEDING_FINGERPRINT = "78350a631e563975161ea58f63d9368d913cb99545cec65e50dbd01c8ebac06d"
+CORRECTED_FINGERPRINT = "93dc58cbcf954f3c8182e88ca9f375dc29afbfda64c6eca0f31cd318dfbb0cf5"
 DRAFT_VERSION = 1
 PREVIOUS_VERSION = 2
 REFERENCE_RENDERER_VERSION = 3
 PRECEDING_VERSION = 4
+CORRECTED_VERSION = 5
 
 DEVELOPMENT_CATEGORIES = ("tube_fitting", "zigzag")
 TRANSFER_TARGETS = ("chrome_screw", "din_connector", "d_sub_connector", "eye_bolt", "gear")
@@ -973,13 +976,24 @@ def packaged_reference_renderer_specification() -> dict[str, object]:
 
 
 def packaged_preceding_specification() -> dict[str, object]:
-    """Return the frozen version immediately preceding the active one."""
+    """Return the preserved version 4 specification."""
 
     return _historical_frozen(
         PRECEDING_SPECIFICATION_FILE,
         PRECEDING_VERSION,
         PRECEDING_FINGERPRINT,
         "preceding",
+    )
+
+
+def packaged_corrected_specification() -> dict[str, object]:
+    """Return the preserved version 5 specification."""
+
+    return _historical_frozen(
+        CORRECTED_SPECIFICATION_FILE,
+        CORRECTED_VERSION,
+        CORRECTED_FINGERPRINT,
+        "corrected",
     )
 
 
@@ -1028,6 +1042,7 @@ def require_frozen(specification: Mapping[str, object]) -> None:
             "reference renderer",
         ),
         (PRECEDING_VERSION, packaged_preceding_specification, "preceding"),
+        (CORRECTED_VERSION, packaged_corrected_specification, "corrected"),
     ):
         if isinstance(specification, Mapping) and specification.get("version") == version:
             if fingerprint(specification) != fingerprint(load()):

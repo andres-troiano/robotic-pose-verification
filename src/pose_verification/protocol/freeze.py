@@ -17,6 +17,8 @@ from pose_verification.datasets.archives import sha256_file
 from pose_verification.protocol.certification import certification_fingerprint
 from pose_verification.protocol.renderer_amendment import require_amendment_scope
 from pose_verification.protocol.specification import (
+    CORRECTED_FINGERPRINT,
+    CORRECTED_VERSION,
     DRAFT_FINGERPRINT,
     DRAFT_VERSION,
     PRECEDING_FINGERPRINT,
@@ -43,12 +45,14 @@ HISTORICAL_LOCKS = {
     PREVIOUS_VERSION: "e6e464aee420b314a39f1b99e3c8074654f87e68586dbe8b6a8387146ce83cd3",
     REFERENCE_RENDERER_VERSION: "60223f6b7004bdfa0258f9ac56689f95e0bab975674cf4569a60f1cd07148e6f",
     PRECEDING_VERSION: "3e0f0aa728fc5a552485792fb7a0b72769d37193b4c73ac08fe90da15cd27011",
+    CORRECTED_VERSION: "6e7ba0156052e23c00e83f223d097519cad2200cf978bc85da458cc8a66c3010",
 }
 HISTORICAL_FINGERPRINTS = {
     DRAFT_VERSION: DRAFT_FINGERPRINT,
     PREVIOUS_VERSION: PREVIOUS_FINGERPRINT,
     REFERENCE_RENDERER_VERSION: REFERENCE_RENDERER_FINGERPRINT,
     PRECEDING_VERSION: PRECEDING_FINGERPRINT,
+    CORRECTED_VERSION: CORRECTED_FINGERPRINT,
 }
 # Identities that a run enforces itself, because they belong to one machine or one run.
 ENFORCED_BY_RUN = (

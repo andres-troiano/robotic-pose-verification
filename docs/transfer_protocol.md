@@ -6,7 +6,7 @@ The transfer comparison evaluates a fixed set of pose verifiers on held-out ROBI
 
 `src/pose_verification/protocol/transfer_specification.json` records the scientific choices: categories, folds, geometry and label contracts, ledger rules, weighting, models, evaluation and uncertainty. Local paths and run metadata are kept outside it. `pose_verification.protocol.specification.validate_specification` checks the file against the installed implementation, and `bind_settings` rejects any override that contradicts it.
 
-The current specification is version 5. The historical draft remains available as `src/pose_verification/protocol/draft_specification.json` and still fails `require_frozen`. Version 4 remains available as `src/pose_verification/protocol/preceding_specification.json` and is not the active procedure. The earlier frozen specification remains available as `src/pose_verification/protocol/previous_specification.json` and is not the active procedure. Version 3 remains available as `src/pose_verification/protocol/reference_renderer_specification.json`; it uses the Python renderer for every feature and is no longer active. Version 2 froze the four previously unresolved symmetry procedures:
+The current specification is version 6. The historical draft remains available as `src/pose_verification/protocol/draft_specification.json` and still fails `require_frozen`. Version 5 remains available as `src/pose_verification/protocol/corrected_specification.json` and is not the active procedure. Version 4 remains available as `src/pose_verification/protocol/preceding_specification.json` and is not the active procedure. The earlier frozen specification remains available as `src/pose_verification/protocol/previous_specification.json` and is not the active procedure. Version 3 remains available as `src/pose_verification/protocol/reference_renderer_specification.json`; it uses the Python renderer for every feature and is no longer active. Version 2 froze the four previously unresolved symmetry procedures:
 
 - discrete axis offsets for Eye bolt, and for each candidate Gear direction, are estimated from CAD section extrema without snapping small offsets to the origin;
 - the Chrome screw shaft is the longest stable cylindrical interval of interior Z sections;
@@ -24,7 +24,9 @@ Version 4 changes how isolated proposals are rendered and nothing else in the sc
 
 Version 5 makes one post-freeze correction to version 4 (fingerprint `78350a631e563975161ea58f63d9368d913cb99545cec65e50dbd01c8ebac06d`). The version 4 input step required every extracted reserved file to be older than the original run manifest, but the manifest was written before those files were extracted. The resulting verification found all 14,750 files equal to their archives or recorded identities, issued no receipt and refused all 10,535 reserved files on their timestamps. No outer-fold result existed. Version 5 changes only the version and `execution.structural_evidence.before_use`: development and calibration files stay strictly older than the original manifest, and only the five reserved categories of the reviewed historical run use its reviewed first-read limit `1798500492820703775` ns, strictly on modification and change times. The version 4 records, original outputs and failed verification are preserved.
 
-`pose_verification.protocol.renderer_amendment.require_amendment_scope` derives the difference from version 4 and refuses any other change.
+Version 6 makes one post-freeze implementation correction to version 5 (fingerprint `93dc58cbcf954f3c8182e88ca9f375dc29afbfda64c6eca0f31cd318dfbb0cf5`). The pooling planner fixed the initial plan at 128 tasks with a 512-key per-task bound, which cannot cover the 250,889 valid reserved keys; the reserved pooling attempt stopped before creating a plan or signed cache. No outer-fold result existed. Version 6 changes only the version: the deterministic planner now scales the whole-view task count to the workload while preserving the 512-key bound and the numerical implementation. All scientific settings and version 5 records, outputs and failed attempt are preserved.
+
+`pose_verification.protocol.renderer_amendment.require_amendment_scope` derives the difference from version 5 and refuses any other change.
 
 ### Issued lock
 
@@ -56,7 +58,7 @@ A replacement gives the code a new identity. Receipts, features, gates and runs 
 
 Issuing a version does not qualify a machine and does not permit a run. The compiled renderer also needs a local qualification record with an operator attestation, and transfer has the separate requirements listed under "Launch requirements".
 
-A frozen procedure is not a certified geometry instance. `require_frozen` accepts the version 5 specification only. Outer execution also requires a matching CAD geometry record bound to archive and member hashes, units, measurement parameters, axis transforms, grid sizes and the specification fingerprint. Synthetic geometry may exercise the evaluator and cannot authorize a run. The nine original preflight conditions remain in force.
+A frozen procedure is not a certified geometry instance. `require_frozen` accepts the version 6 specification only. Outer execution also requires a matching CAD geometry record bound to archive and member hashes, units, measurement parameters, axis transforms, grid sizes and the specification fingerprint. Synthetic geometry may exercise the evaluator and cannot authorize a run. The nine original preflight conditions remain in force.
 
 The scientific comparison still uses deterministic single-thread CPU float32. Attempts to override the locked device fail.
 
@@ -137,7 +139,7 @@ Synthetic fixtures may exercise the transfer command with `--evidence synthetic`
 
 ## Reuse of structural evidence
 
-The seven structural checks measured under version 3 are not repeated only because the version changed. `pose_verification.protocol.structural_evidence` decides each one separately from the stored records, without opening a scene or rendering. It compares the code, settings and acceptance condition of the check, recomputes the original gate from its evidence and requires full scene coverage. The original records are never edited. The result is a separate record bound to version 5.
+The seven structural checks measured under version 3 are not repeated only because the version changed. `pose_verification.protocol.structural_evidence` decides each one separately from the stored records, without opening a scene or rendering. It compares the code, settings and acceptance condition of the check, recomputes the original gate from its evidence and requires full scene coverage. The original records are never edited. The result is a separate record bound to version 6.
 
 | Check | After verification |
 |---|---|
@@ -221,7 +223,7 @@ Preparing features is a narrower permission than launching a fold. The two gates
 - a structural evidence record that the original evidence supports, and the certified geometry record bound to it;
 - an input receipt that covers every planned file and has no extra scene folder.
 
-A plain flag is not accepted as evidence. The verification, preparation and run commands refuse to start when the source tree differs from the issued lock. The earlier verification under version 4 failed without a receipt; one authorized version 5 verification has run on the real files and issued one receipt. The preparation and run commands have run only on generated fixtures:
+A plain flag is not accepted as evidence. The verification, preparation and run commands refuse to start when the source tree differs from the issued lock. The earlier verification under version 4 failed without a receipt; versions 5 and 6 each passed one authorized verification on the real files and issued a receipt. The preparation and run commands have run only on generated fixtures:
 
 ```bash
 uv run pytest tests/evaluation/test_preparation_gates.py tests/evaluation/test_source_inventory.py \

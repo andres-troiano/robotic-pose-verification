@@ -26,7 +26,7 @@ uv run python -m pose_verification.cli.reconstruct_features \
   --root data/robi \
   --output-dir artifacts/geometry/isolated_reconstruction/development_compiled \
   --specification src/pose_verification/protocol/transfer_specification.json \
-  --lock artifacts/models/transfer_protocol_v5/lock_manifest.json \
+  --lock artifacts/models/transfer_protocol_v6/lock_manifest.json \
   --historical-cohort artifacts/geometry/development_gram_cohort \
   --historical-cache artifacts/models/development_spatial/cache \
   --library artifacts/geometry/rendering_pilot/build_guarded/triangle_depth.dylib \
@@ -61,7 +61,7 @@ uv run python -m pose_verification.cli.rehearse_renderer \
   --root artifacts/geometry/renderer_rehearsal/root \
   --output-dir artifacts/geometry/renderer_rehearsal/python \
   --specification src/pose_verification/protocol/transfer_specification.json \
-  --lock artifacts/models/transfer_protocol_v5/lock_manifest.json
+  --lock artifacts/models/transfer_protocol_v6/lock_manifest.json
 ```
 
 The generator leaves `fixture_record.json` in the tree, naming that directory. Synthetic scope reads the record before anything else and refuses a directory without it, a copied tree, or a planned file behind a link. An inventory file or a scope name is not enough. A tree written before this record existed is refused; write a new one. The record prevents mistakes and is not a defence against deliberate forgery.
