@@ -14,6 +14,7 @@ from pose_verification.evaluation.renderer_parity import (
     planned_target_scenes,
     summarize_parity,
 )
+from pose_verification.protocol.original_run_timing import measurement_limit
 from pose_verification.protocol.specification import (
     ALL_CATEGORIES,
     fingerprint,
@@ -152,10 +153,30 @@ def input_problems(
         problems.append("input check used other archive identities")
     if check["n_files"] != planned_input_files(specification):
         problems.append("input check does not cover every planned file")
-    started, latest = origin.get("run_manifest_modified_ns"), check["latest_modified_ns"]
-    if started is None or latest is None or latest >= started:
+    if not _older_than_the_run(check, origin):
         problems.append("an input was modified after the original measurement began")
     return problems
+
+
+def _older_than_the_run(check: Mapping[str, object], origin: Mapping[str, object]) -> bool:
+    """Apply the manifest time to every file, except where the reviewed run has its own limit."""
+
+    started, latest = origin.get("run_manifest_modified_ns"), check["latest_modified_ns"]
+    limit = measurement_limit(origin)
+    if limit is None:
+        return None not in (started, latest) and latest < started
+    times = check.get("times") or {}
+    manifest, measured = times.get("run_manifest_rule"), times.get("measurement_rule")
+    if not manifest or not measured:
+        return False
+    found = [manifest["latest_modified_ns"], measured["latest_modified_ns"], measured["latest_changed_ns"]]
+    return (
+        None not in found
+        and manifest["n_files"] + measured["n_files"] == check["n_files"]
+        and latest == max(found[:2])
+        and found[0] < started
+        and max(found[1:]) < limit["before_ns"]
+    )
 
 
 def parity_problems(

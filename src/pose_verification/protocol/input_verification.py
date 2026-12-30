@@ -37,6 +37,7 @@ from pose_verification.datasets.input_receipt import (
     inventory_sha256,
     late_files,
     load_input_receipt,
+    time_summary,
 )
 from pose_verification.datasets.robi_inventory import PILOT_SCENES
 from pose_verification.preprocessing.storage import IntegrityError, fingerprint, read_json, write_json_once
@@ -47,6 +48,7 @@ from pose_verification.protocol.launch import (
     compatibility_problems,
     identity_problems,
 )
+from pose_verification.protocol.original_run_timing import measurement_limit
 from pose_verification.protocol.specification import fingerprint as specification_fingerprint
 from pose_verification.protocol.specification import lookup, require_frozen
 from pose_verification.protocol.structural_evidence import StoredRecord
@@ -69,6 +71,7 @@ VERIFIER_CODE = (
     "preprocessing/storage.py",
     "protocol/input_verification.py",
     "protocol/launch.py",
+    "protocol/original_run_timing.py",
 )
 LIMITATION = (
     "equal bytes and older modification times show that the current files fit the original "
@@ -157,6 +160,7 @@ def recorded_anchors(
         },
         views={name: item["inventory"]["views"] for name, item in data["categories"].items()},
         reference_ns=origin["run_manifest_modified_ns"],
+        measurement=measurement_limit(origin),
     )
 
 
@@ -189,7 +193,7 @@ def verify_inputs(
     except OSError as exc:
         scenes = []
         content.append(str(exc))
-    late = late_files(check["files"], anchors.reference_ns)
+    late, times = late_files(check, anchors), time_summary(check, anchors)
     status = (
         "content_mismatch" if content or scenes else "timestamp_uncertain" if late else "verified"
     )
@@ -201,6 +205,7 @@ def verify_inputs(
         "content_problems": content,
         "additional_scenes": scenes,
         "timestamp_reference_ns": anchors.reference_ns,
+        "times": times,
         "late_files": late,
         "affected_checks": affected_checks(late, check["views"], plan.categories, compatibility),
         "further_evidence": FURTHER_EVIDENCE if late else None,
@@ -228,6 +233,7 @@ def verify_inputs(
                 name: check[name]
                 for name in ("categories", "archives", "n_files", "latest_modified_ns", "problems")
             },
+            "times": times,
         },
         "additional_scenes": scenes,
         "inventory_sha256": inventory_sha256(check["views"]),
@@ -325,10 +331,14 @@ def receipt_problems(
                     "input receipt has another inventory",
                 ),
                 (
-                    bool(late_files(payload["files"], anchors.reference_ns))
+                    bool(late_files(payload, anchors))
                     or check["latest_modified_ns"]
                     != max(item["modified_ns"] for item in payload["files"].values()),
                     "input receipt has files newer than the original run",
+                ),
+                (
+                    check["times"] != time_summary(payload, anchors),
+                    "input receipt has another time summary",
                 ),
             )
             if failed

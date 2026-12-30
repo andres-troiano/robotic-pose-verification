@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import os
 from pathlib import Path
 
@@ -12,7 +12,8 @@ import pytest
 from pose_verification.cli import reconstruct_features
 from pose_verification.datasets.category_plan import TRANSFER, CategoryPlan, category_plan
 from pose_verification.datasets.fixture_root import FIXTURE_RECORD
-from pose_verification.datasets.input_receipt import InputReceipt, load_input_receipt
+from pose_verification.datasets.input_receipt import InputAnchors, InputReceipt, load_input_receipt
+from pose_verification.datasets.robi_layout import category_layout
 from pose_verification.datasets.synthetic_scenes import (
     EYE_BOLT_POINT_MM,
     SCREW_POINT_MM,
@@ -25,13 +26,14 @@ from pose_verification.datasets.synthetic_scenes import (
     write_synthetic_tree,
 )
 from pose_verification.evaluation.renderer_dispatch import Rehearsal, RendererSelection
-from pose_verification.protocol import input_verification, preparation
+from pose_verification.protocol import input_verification, original_run_timing, preparation
 from pose_verification.protocol.certification import rebind_geometry_certification
 from pose_verification.protocol.input_verification import (
     active_version,
     verify_inputs,
     write_input_receipt,
 )
+from pose_verification.protocol.original_run_timing import RunTiming, elapsed_ns, measurement_limit
 from pose_verification.protocol.preparation import PreparationEvidence
 from pose_verification.protocol.specification import fingerprint, packaged_specification
 from pose_verification.protocol.structural_evidence import GEOMETRY_RECORD, StoredRecord
@@ -70,9 +72,13 @@ def verify(root: Path, plan: CategoryPlan = PLAN, compatibility=COMPATIBILITY, a
 
 
 def stored_receipt(
-    root: Path, folder: Path, plan: CategoryPlan = PLAN, compatibility=COMPATIBILITY
+    root: Path,
+    folder: Path,
+    plan: CategoryPlan = PLAN,
+    compatibility=COMPATIBILITY,
+    anchors: InputAnchors = ANCHORS,
 ) -> InputReceipt:
-    report, receipt = verify(root, plan, compatibility)
+    report, receipt = verify(root, plan, compatibility, anchors)
     assert report["status"] == "verified", report
     return load_input_receipt(write_input_receipt(folder, receipt))
 
@@ -165,3 +171,49 @@ def trust_generated_parts(monkeypatch) -> None:
     monkeypatch.setattr(preparation, "recorded_anchors", lambda *_arguments: ANCHORS)
     monkeypatch.setattr(preparation, "input_problems", lambda *_arguments, **_options: [])
     monkeypatch.setattr(input_verification, "packaged_issuance", lambda: dict(ACTIVE))
+
+
+def reserved_files(root: Path) -> list[Path]:
+    """Name the generated files of the reserved categories, without archives."""
+
+    folders = {category_layout(name).folder for name in PLAN.reserved}
+    return [
+        path
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+        and "archives" not in path.parts
+        and (folders & set(path.parts) or path.stem in folders)
+    ]
+
+
+def extract_after_the_manifest(root: Path) -> int:
+    """Give reserved files a later time than the run manifest. Return their latest change time."""
+
+    files = reserved_files(root)
+    for path in files:
+        set_time(path, REFERENCE_NS + 3_600 * 10**9)
+    return max(path.stat().st_ctime_ns for path in files)
+
+
+def review_generated_run(monkeypatch, compatibility: dict, limit_ns: int) -> InputAnchors:
+    """Put the generated run in the place of the reviewed one, with ``limit_ns`` as its limit.
+
+    The limit is still derived from a witness and a duration by the production code.
+    """
+
+    origin, duration = compatibility["origin"], "10.5"
+    run = RunTiming(
+        run_manifest_sha256=origin["run_manifest_sha256"],
+        run_manifest_modified_ns=origin["run_manifest_modified_ns"],
+        output_created_ns=limit_ns + 5 * 10**9,
+        witness="frame_alignment.json",
+        witness_sha256=origin["evidence_sha256"]["frame_alignment.json"],
+        witness_modified_ns=limit_ns + elapsed_ns(duration),
+        duration_record="resources.json",
+        duration_sha256=origin["evidence_sha256"]["resources.json"],
+        duration_s=duration,
+    )
+    monkeypatch.setattr(original_run_timing, "REVIEWED_RUN", run)
+    limit = measurement_limit(origin)
+    assert limit is not None and limit["before_ns"] == limit_ns
+    return replace(ANCHORS, measurement=limit)

@@ -16,7 +16,7 @@ from pose_verification.evaluation.renderer_dispatch import (
     activate_transfer_renderer,
 )
 from pose_verification.evaluation.run_guard import IdentityError, verify_locked_identities
-from pose_verification.protocol import launch
+from pose_verification.protocol import launch, original_run_timing, preparation
 from pose_verification.protocol.launch import (
     OUTSTANDING_GATES,
     LaunchBlocked,
@@ -37,9 +37,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evaluation"))
 from evidence_fixtures import LOCK_SHA256, Case, active_identities
 from feature_fixtures import install_stand_in_build, recorded_opens
 from verified_input_fixtures import (
+    ANCHORS,
     TRANSFER_PLAN,
     certified_parts,
     disguise_as_extracted,
+    extract_after_the_manifest,
+    review_generated_run,
     stored_receipt,
     trust_generated_parts,
     write_inputs,
@@ -254,6 +257,56 @@ def test_each_missing_transfer_requirement_blocks(transfer, change, message) -> 
     assert not [path for path in opened if "/root/" in path]
     with pytest.raises(LaunchBlocked):
         require_feature_preparation(**transfer)
+
+
+def test_preparation_and_launch_derive_the_first_read_limit_again(
+    transfer, tmp_path, monkeypatch
+) -> None:
+    """Archive identities and file counts stay stand-ins. The time rule is the production one."""
+
+    monkeypatch.setattr(preparation, "input_problems", launch.input_problems)
+    reviewed = original_run_timing.REVIEWED_RUN
+    root = tmp_path / "root"
+    compatibility = transfer["evidence"].compatibility
+    compatibility["origin"]["input_archives"] = dict(ANCHORS.archives)
+    latest = extract_after_the_manifest(root)
+    anchors = review_generated_run(monkeypatch, compatibility, latest + 1)
+    monkeypatch.setattr(preparation, "recorded_anchors", lambda *_arguments: anchors)
+    receipt = stored_receipt(root, tmp_path / "late", TRANSFER_PLAN, compatibility, anchors)
+    _evidence(
+        inputs=receipt, expected_compatibility=copy.deepcopy(compatibility)
+    )(transfer)
+    files = receipt.input_check["n_files"]
+    monkeypatch.setattr(launch, "planned_input_files", lambda _specification: files)
+    assert feature_preparation_problems(**transfer) == []
+
+    late = "an input was modified after the original measurement began"
+
+    def problems(change=lambda _check: None) -> list[str]:
+        check = copy.deepcopy(dict(receipt.input_check))
+        change(check)
+        return [item for item in _launch(transfer, input_check=check) if "input" in item]
+
+    assert problems() == []
+    for change in (
+        lambda c: c.pop("times"),
+        lambda c: c["times"].update(measurement_rule=None),
+        lambda c: c["times"]["measurement_rule"].update(latest_changed_ns=latest + 1),
+        lambda c: c["times"]["measurement_rule"].update(latest_modified_ns=latest + 1),
+        lambda c: c["times"]["measurement_rule"].update(n_files=1),
+        lambda c: c["times"]["run_manifest_rule"].update(
+            latest_modified_ns=anchors.reference_ns
+        ),
+        lambda c: c.update(latest_modified_ns=1),
+    ):
+        assert problems(change) == [late]
+    # An earlier limit, or none, refuses the same receipt in both places.
+    stale = review_generated_run(monkeypatch, compatibility, latest)
+    monkeypatch.setattr(preparation, "recorded_anchors", lambda *_arguments: stale)
+    assert problems() == [late]
+    assert "input receipt used other identities" in feature_preparation_problems(**transfer)
+    monkeypatch.setattr(original_run_timing, "REVIEWED_RUN", reviewed)
+    assert problems() == [late]
 
 
 def test_generated_receipts_never_qualify_transfer(transfer, tmp_path) -> None:

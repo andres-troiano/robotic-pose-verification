@@ -27,6 +27,9 @@ from verified_input_fixtures import (
     TRANSFER_PLAN,
     certified_parts,
     disguise_as_extracted,
+    extract_after_the_manifest,
+    reserved_files,
+    review_generated_run,
     set_time,
     stored_receipt,
     verify,
@@ -460,3 +463,104 @@ def test_transfer_branch_uses_the_same_comparison(root, tmp_path) -> None:
     # The packaged lock is not the generated one, so no reader accepts this receipt.
     with pytest.raises(ValueError, match="issued"):
         VerifiedInputs(_prepared(receipt, tmp_path), scope=TRANSFER)
+
+
+HOUR_NS = 3_600 * 10**9
+
+
+@pytest.fixture
+def extracted_late(root) -> int:
+    """Reserved files newer than the manifest, as in the original order of events."""
+
+    return extract_after_the_manifest(root)
+
+
+def test_reserved_files_extracted_before_the_first_read_are_accepted(
+    root, extracted_late, tmp_path, monkeypatch
+) -> None:
+    names = {path.relative_to(root).as_posix() for path in reserved_files(root)}
+    failed = _refused(root, DEPTH, "timestamp_uncertain")
+    assert set(failed["late_files"]) == names and len(failed["affected_checks"]) == 5
+    anchors = review_generated_run(monkeypatch, COMPATIBILITY, extracted_late + 1)
+    receipt = stored_receipt(root, tmp_path / "receipt", anchors=anchors)
+    times = receipt.input_check["times"]
+    assert times["measurement_rule"]["n_files"] == len(names)
+    assert times["measurement_rule"]["latest_changed_ns"] == extracted_late
+    assert times["run_manifest_rule"]["n_files"] == len(receipt.files) - len(names)
+    # The result under the manifest rule stays visible in the receipt.
+    assert times["n_files_not_older_than_run_manifest"] == len(names)
+    assert receipt.payload["anchors"]["measurement"]["timing"]["duration_s"] == "10.5"
+    assert receipt_problems(
+        receipt, plan=PLAN, anchors=anchors, active=ACTIVE, compatibility=COMPATIBILITY
+    ) == []
+
+
+@pytest.mark.parametrize("late_by, accepted", [(-1, True), (0, False), (1, False)])
+@pytest.mark.parametrize("field", ["modified", "changed"])
+def test_first_read_limit_is_exact_for_both_times(
+    root, extracted_late, monkeypatch, field, late_by, accepted
+) -> None:
+    if field == "changed":
+        # A test cannot choose a change time, so the limit moves around the latest one.
+        anchors = review_generated_run(monkeypatch, COMPATIBILITY, extracted_late - late_by)
+    else:
+        limit = extracted_late + HOUR_NS
+        anchors = review_generated_run(monkeypatch, COMPATIBILITY, limit)
+        set_time(root / DEPTH, limit + late_by)
+        assert (root / DEPTH).stat().st_ctime_ns < limit
+    report, receipt = verify(root, anchors=anchors)
+    assert (report["status"], receipt is not None) == (
+        ("verified", True) if accepted else ("timestamp_uncertain", False)
+    )
+    if field == "modified" and not accepted:
+        assert report["late_files"] == [DEPTH]
+
+
+@pytest.mark.parametrize("name", ["Zigzag/Scene_1/GT_world2obj.json", "toolkit/cam/Ensenso_DEPTH.yml"])
+def test_first_read_limit_does_not_cover_development_or_calibration(
+    root, extracted_late, monkeypatch, name
+) -> None:
+    anchors = review_generated_run(monkeypatch, COMPATIBILITY, extracted_late + HOUR_NS)
+    set_time(root / name, REFERENCE_NS - 1)
+    assert verify(root, anchors=anchors)[0]["status"] == "verified"
+    set_time(root / name, REFERENCE_NS)
+    assert _refused(root, name, "timestamp_uncertain", anchors)["late_files"] == [name]
+
+
+def test_first_read_limit_does_not_excuse_other_content(root, extracted_late, monkeypatch) -> None:
+    anchors = review_generated_run(monkeypatch, COMPATIBILITY, extracted_late + HOUR_NS)
+    payload = (root / DEPTH).read_bytes()
+    _rewrite(root / DEPTH, payload[:-1] + bytes([payload[-1] ^ 1]), REFERENCE_NS + 1)
+    assert _refused(root, "differs from its archive", anchors=anchors)["late_files"] == []
+
+
+def test_receipts_cannot_choose_or_keep_another_limit(
+    root, extracted_late, receipt, tmp_path, monkeypatch
+) -> None:
+    anchors = review_generated_run(monkeypatch, COMPATIBILITY, extracted_late + 1)
+    current = stored_receipt(root, tmp_path / "receipt", anchors=anchors)
+
+    def problems(item: InputReceipt) -> list[str]:
+        return receipt_problems(
+            item, plan=PLAN, anchors=anchors, active=ACTIVE, compatibility=COMPATIBILITY
+        )
+
+    def edited_time(payload: dict) -> None:
+        payload["files"][DEPTH]["changed_ns"] = extracted_late + 1
+
+    for item, message in (
+        (receipt, "other identities"),  # Made before the correction.
+        (_sealed(current, lambda p: p["anchors"].update(measurement=None)), "other identities"),
+        (
+            _sealed(current, lambda p: p["anchors"]["measurement"].update(before_ns=2**62)),
+            "other identities",
+        ),
+        (_sealed(current, edited_time), "newer than the original run"),
+        (_sealed(current, lambda p: p["input_check"]["times"].update(measurement_rule=None)), "time summary"),
+        (_sealed(current, lambda p: p["input_check"].pop("times")), "incomplete"),
+    ):
+        assert any(message in found for found in problems(item)), message
+    later = replace(anchors, measurement={**anchors.measurement, "before_ns": 2**62})
+    chosen = stored_receipt(root, tmp_path / "chosen", anchors=later)
+    assert "input receipt used other identities" in problems(chosen)
+    assert "input receipt used other identities" in _problems(current)

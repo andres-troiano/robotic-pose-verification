@@ -36,6 +36,8 @@ class InputAnchors:
     cad_sha256: Mapping[str, str]
     views: Mapping[str, int]
     reference_ns: int
+    # The separate limit of the reserved files, only for the reviewed original run.
+    measurement: Mapping[str, object] | None = None
 
     @property
     def record(self) -> dict[str, object]:
@@ -150,7 +152,56 @@ def coverage_problems(
     return problems
 
 
-def late_files(files: Mapping[str, Mapping[str, object]], reference_ns: int) -> list[str]:
-    """Name files not strictly older than the original run manifest, in nanoseconds."""
+def late_files(check: Mapping[str, object], anchors: InputAnchors) -> list[str]:
+    """Name files that are not strictly older than their limit, in nanoseconds.
 
-    return [name for name, record in files.items() if record["modified_ns"] >= reference_ns]
+    The limit is the time of the original run manifest. Reserved files of the reviewed run
+    have the limit of its first read instead, for their modification and change times.
+    """
+
+    measured = _measured_files(check, anchors)
+    return [
+        name
+        for name, record in check["files"].items()
+        if (
+            max(record["modified_ns"], record["changed_ns"]) >= anchors.measurement["before_ns"]
+            if name in measured
+            else record["modified_ns"] >= anchors.reference_ns
+        )
+    ]
+
+
+def time_summary(check: Mapping[str, object], anchors: InputAnchors) -> dict[str, object]:
+    """Give the latest times under each limit, and keep the result of the manifest rule."""
+
+    files, measured = check["files"], _measured_files(check, anchors)
+    others = [record for name, record in files.items() if name not in measured]
+    records = [files[name] for name in sorted(measured)]
+    return {
+        "run_manifest_rule": {
+            "before_ns": anchors.reference_ns,
+            "n_files": len(others),
+            "latest_modified_ns": max((item["modified_ns"] for item in others), default=None),
+        },
+        "measurement_rule": None
+        if anchors.measurement is None
+        else {
+            "before_ns": anchors.measurement["before_ns"],
+            "n_files": len(records),
+            "latest_modified_ns": max((item["modified_ns"] for item in records), default=None),
+            "latest_changed_ns": max((item["changed_ns"] for item in records), default=None),
+        },
+        "n_files_not_older_than_run_manifest": sum(
+            item["modified_ns"] >= anchors.reference_ns for item in files.values()
+        ),
+    }
+
+
+def _measured_files(check: Mapping[str, object], anchors: InputAnchors) -> set[str]:
+    """Name the checked files of the categories that the measurement limit covers."""
+
+    if anchors.measurement is None:
+        return set()
+    views = {(category, scene): numbers for category, scene, numbers in check["views"]}
+    required = required_files(anchors.measurement["categories"], views)
+    return {item.path for item in required if item.path in check["files"]}

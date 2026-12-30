@@ -15,6 +15,8 @@ from pose_verification.datasets.category_plan import TRANSFER
 from pose_verification.datasets.input_receipt import load_input_receipt
 from pose_verification.evaluation import reserved_features
 from pose_verification.evaluation.run_guard import IdentityError
+from pose_verification.protocol import original_run_timing
+from pose_verification.protocol.structural_evidence import RUN_MANIFEST, StoredRecord
 
 from feature_fixtures import install_stand_in_build, install_stand_in_renderer, recorded_opens
 from issued_lock_location import LOCKS
@@ -26,6 +28,8 @@ from verified_input_fixtures import (
     SPECIFICATION,
     certified_parts,
     disguise_as_extracted,
+    extract_after_the_manifest,
+    review_generated_run,
     set_time,
     trust_generated_parts,
     write_inputs,
@@ -115,6 +119,43 @@ def test_failed_verification_reports_and_writes_nothing(root, issued, tmp_path, 
     report = json.loads(capsys.readouterr().out)
     assert report["status"] == ("timestamp_uncertain" if late else "content_mismatch")
     assert report["receipt"] is None and not (tmp_path / "receipt").exists()
+
+
+def test_command_applies_the_first_read_limit(root, issued, tmp_path, capsys, monkeypatch) -> None:
+    latest = extract_after_the_manifest(root)
+    assert _verify(root, tmp_path / "receipt") == 1
+    failed = json.loads(capsys.readouterr().out)
+    assert failed["status"] == "timestamp_uncertain" and failed["times"]["measurement_rule"] is None
+    anchors = review_generated_run(monkeypatch, issued.compatibility, latest + 1)
+    monkeypatch.setattr(verify_transfer_inputs, "recorded_anchors", lambda *_arguments: anchors)
+    assert _verify(root, tmp_path / "receipt") == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["times"]["n_files_not_older_than_run_manifest"] == len(failed["late_files"])
+    receipt = load_input_receipt(Path(report["receipt"]))
+    assert receipt.input_check["times"] == report["times"]
+
+
+def test_copied_witness_stops_every_command_before_the_dataset(
+    root, tmp_path, monkeypatch, capsys
+) -> None:
+    """The records are read for each command. Only their hash is made that of the real run."""
+
+    monkeypatch.setattr(issued_evidence, "verify_locked_identities", lambda **_paths: identities())
+    run = original_run_timing.REVIEWED_RUN
+    later = {
+        RUN_MANIFEST: StoredRecord(run.run_manifest_sha256, {}, run.run_manifest_modified_ns),
+        run.witness: StoredRecord(run.witness_sha256, {}, run.witness_modified_ns + 1),
+        run.duration_record: StoredRecord(
+            run.duration_sha256, {"wall_time_s": float(run.duration_s)}, 1
+        ),
+    }
+    monkeypatch.setattr(issued_evidence, "original_evidence", lambda _args: later)
+    build = {name: tmp_path / name for name in ("library", "build_record", "local_record")}
+    with recorded_opens() as opened:
+        assert _verify(root, tmp_path / "receipt") == 1
+        assert _prepare(root, tmp_path, build) == 1
+    assert capsys.readouterr().err.count("frame_alignment.json time") == 2
+    assert not [path for path in opened if str(root) in path]
 
 
 def test_receipt_cannot_be_written_inside_the_dataset(root, issued, tmp_path, capsys) -> None:

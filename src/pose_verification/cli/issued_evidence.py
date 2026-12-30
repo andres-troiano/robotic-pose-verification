@@ -20,6 +20,7 @@ from pose_verification.datasets.input_receipt import load_input_receipt
 from pose_verification.evaluation.renderer_dispatch import activate_transfer_renderer
 from pose_verification.evaluation.run_guard import verify_locked_identities
 from pose_verification.protocol.freeze import PACKAGE
+from pose_verification.protocol.original_run_timing import timing_problems
 from pose_verification.protocol.preparation import PreparationEvidence
 from pose_verification.protocol.specification import SPECIFICATION_FILE, load_specification
 from pose_verification.protocol.structural_evidence import (
@@ -57,11 +58,14 @@ def read_issued_evidence(args: argparse.Namespace) -> IssuedEvidence:
         design_path=args.design,
     )
     specification = load_specification(specification_path)
+    evidence = original_evidence(args)
+    if problems := timing_problems(evidence):
+        raise ValueError("; ".join(problems))
     geometry = read_record(args.protocol_dir / GEOMETRY_FILE)
     if geometry.payload is None:
         raise ValueError("the certified geometry record is missing or unreadable")
     expected = build_compatibility_record(
-        original_evidence(args),
+        evidence,
         specification=specification,
         lock=json.loads(lock_path.read_text(encoding="utf-8")),
         lock_sha256=identities["lock_sha256"],

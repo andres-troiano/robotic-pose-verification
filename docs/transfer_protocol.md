@@ -142,7 +142,7 @@ The seven structural checks measured under version 3 are not repeated only becau
 | Axis measurement, screw sampling | Reusable |
 | Source identity, inventory, frame alignment, shared arrangements, visibility | Reusable after the current files are compared with the original archives |
 
-The original run hashed its archives, not each extracted file. The input verification below therefore compares every file with its archive member before use, and the launch check requires that none was modified after the original run manifest was written. A failed or unknown dependency leaves that check unverified. Digests of the original records were computed after the measurement and are labelled that way.
+The original run hashed its archives, not each extracted file. The input verification below therefore compares every file with its archive member before use, and the launch check applies the time limits described there. A failed or unknown dependency leaves that check unverified. Digests of the original records were computed after the measurement and are labelled that way.
 
 ### Input verification
 
@@ -155,9 +155,28 @@ The report separates two outcomes that both prevent a receipt:
 | Status | Meaning |
 |---|---|
 | `content_mismatch` | A file, archive or scene differs from the original or from the plan |
-| `timestamp_uncertain` | All bytes match, but a file is not strictly older than the original run manifest, compared in nanoseconds |
+| `timestamp_uncertain` | All bytes match, but a file is not strictly older than its time limit, compared in nanoseconds |
 
 For the second, the report names the affected structural checks and the further evidence needed. Do not edit timestamps. Equal bytes and older timestamps fit the original run, but they cannot prove that no file changed and was restored in between.
+
+#### Time limits
+
+| Files | Must be strictly older than | Times compared |
+|---|---|---|
+| Development categories and calibration | the original run manifest | modification |
+| Five reserved categories | the limit of the original run's first read | modification and change |
+
+The second limit is a correction made after the freeze. A first verification found equal contents and refused every reserved file on its timestamp alone, before any outer fit or result existed. The manifest is a commitment written before the reserved files were extracted, so they could never be older than it. The question for reuse is whether they changed after the original run first read them.
+
+`pose_verification.protocol.original_run_timing` derives the limit from stored records of that run:
+
+- The run started a timer, created its output directory, read the extracted files, wrote `frame_alignment.json`, stopped the timer and then stored the duration in `resources.json`.
+- The limit is the time of `frame_alignment.json` minus the whole duration, rounded up. The duration also covers later work, so the limit precedes the start of the timer.
+- The timer stops while the machine sleeps, which could make the limit too late. The output directory was created before the first read, and its creation time is later than the limit. This supports the limit without the timer.
+
+The hashes and times are fixed in the locked code, and no command accepts a limit as an argument. Each command compares the stored records with them, so an altered record or a later copy of the witness stops it. The creation time of the directory was reviewed once and is not read again. Evidence of any other run keeps the manifest limit for every file.
+
+The limit assumes that the system clock was not set back between extraction and the run. The receipt names both limits and still counts the files that are not older than the manifest.
 
 A successful check writes one `input_receipt.json` into a new private directory. It binds the specification, lock, structural evidence, archives, files, inventory and verification code, and it permits no model execution. Its own hash detects damage or careless edits. A deliberate, consistent forgery is detectable only by repeating the comparison.
 
@@ -200,7 +219,7 @@ Preparing features is a narrower permission than launching a fold. The two gates
 - a structural evidence record that the original evidence supports, and the certified geometry record bound to it;
 - an input receipt that covers every planned file and has no extra scene folder.
 
-A plain flag is not accepted as evidence. The verification, preparation and run commands refuse to start when the source tree differs from the issued lock. They have run only on generated fixtures:
+A plain flag is not accepted as evidence. The verification, preparation and run commands refuse to start when the source tree differs from the issued lock. The verification command has run once on the real files, under the earlier time rule, and issued no receipt. The others have run only on generated fixtures:
 
 ```bash
 uv run pytest tests/evaluation/test_preparation_gates.py tests/evaluation/test_source_inventory.py \
